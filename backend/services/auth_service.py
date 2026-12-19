@@ -28,7 +28,7 @@ class AuthService:
                        e.full_name, e.employee_code, e.designation_class, e.profile_photo_path
                 FROM users u
                 LEFT JOIN employees e ON u.employee_id = e.id
-                WHERE (u.username = ? COLLATE NOCASE OR u.email = ? COLLATE NOCASE OR e.employee_code = ? COLLATE NOCASE)
+                WHERE (LOWER(u.username) = LOWER(?) OR LOWER(u.email) = LOWER(?) OR LOWER(e.employee_code) = LOWER(?))
             """, (val, val, val))
             row = cur.fetchone()
             if row:
@@ -344,7 +344,7 @@ class AuthService:
                     return {"success": False, "message": "User not found."}
 
                 if clean_email:
-                    cur.execute("SELECT id FROM users WHERE email = ? COLLATE NOCASE AND id != ?", (clean_email, user_id))
+                    cur.execute("SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND id != ?", (clean_email, user_id))
                     if cur.fetchone():
                         return {"success": False, "message": "This email address is already linked to another account."}
 

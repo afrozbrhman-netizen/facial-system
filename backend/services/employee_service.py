@@ -32,7 +32,7 @@ class EmployeeService:
                 term = f"%{search}%"
                 params.extend([term, term, term])
 
-            count_query = f"SELECT COUNT(*) FROM ({query})"
+            count_query = f"SELECT COUNT(*) FROM ({query}) AS _count_sub"
             cur.execute(count_query, params)
             total_count = cur.fetchone()[0]
 
@@ -108,8 +108,9 @@ class EmployeeService:
                 # Synchronize to legacy 'students' table for Tkinter main.py compatibility
                 try:
                     cur.execute("""
-                        INSERT OR IGNORE INTO students (student_id, name, registered_at)
+                        INSERT INTO students (student_id, name, registered_at)
                         VALUES (?, ?, ?)
+                        ON CONFLICT(student_id) DO NOTHING
                     """, (code, name, now_str))
                 except Exception as sync_err:
                     print(f"[SyncWarning] Legacy students sync: {sync_err}")

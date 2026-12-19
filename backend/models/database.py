@@ -1,24 +1,294 @@
+import os
+import re
 import sqlite3
 import threading
 import datetime
 from backend.core.config import Config
 from backend.core.security import hash_password
 
+
+class _CompatRow(dict):
+    """Row wrapper supporting both dict key access (row['col']) and positional index access (row[0]) like sqlite3.Row."""
+
+    def __init__(self, columns: list, values: tuple):
+        super().__init__(zip(columns, values))
+        self._values = tuple(values)
+
+    def __getitem__(self, key):
+        if isinstance(key, (int, slice)):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+def _replace_qmarks_outside_quotes(sql: str) -> str:
+    """Replaces SQLite '?' parameter placeholders with PostgreSQL '%s', skipping string literals."""
+    out = []
+    in_single = False
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            out.append(ch)
+            if in_single and i + 1 < n and sql[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            in_single = not in_single
+        elif ch == "?" and not in_single:
+            out.append("%s")
+        elif ch == "%" and not in_single:
+            out.append("%%")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _translate_sql_for_postgres(sql: str) -> tuple[str, bool]:
+    """
+    Translates common SQLite query patterns to PostgreSQL.
+    Returns (translated_sql, needs_returning_id).
+    """
+    s = sql.strip().rstrip(";")
+    needs_returning = False
+
+    # Replace COLLATE NOCASE equality if any slips through
+    s = re.sub(
+        r"(\b[\w.]+\b)\s*=\s*\?\s+COLLATE\s+NOCASE",
+        r"LOWER(\1) = LOWER(?)",
+        s,
+        flags=re.IGNORECASE,
+    )
+
+    # Translate INSERT OR IGNORE INTO ... -> INSERT INTO ... ON CONFLICT DO NOTHING
+    if re.match(r"^INSERT\s+OR\s+IGNORE\s+INTO\b", s, flags=re.IGNORECASE):
+        s = re.sub(r"^INSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT INTO", s, flags=re.IGNORECASE)
+        if "ON CONFLICT" not in s.upper():
+            s = f"{s} ON CONFLICT DO NOTHING"
+
+    # Translate '?' placeholders to '%s' outside string literals
+    s = _replace_qmarks_outside_quotes(s)
+
+    # Add RETURNING <pk> for simple INSERTs so cursor.lastrowid works transparently
+    m_ins = re.match(r"^INSERT\s+INTO\s+([a-zA-Z_][\w]*)\b", s, flags=re.IGNORECASE)
+    has_do_nothing = bool(re.search(r"ON\s+CONFLICT\b.*DO\s+NOTHING", s, flags=re.IGNORECASE | re.DOTALL))
+    if m_ins and "RETURNING" not in s.upper() and not has_do_nothing:
+        tbl = m_ins.group(1).lower()
+        if tbl == "students":
+            s = f"{s} RETURNING serial_no"
+            needs_returning = True
+        elif tbl not in ("email_config", "sms_config"):
+            s = f"{s} RETURNING id"
+            needs_returning = True
+
+    return s, needs_returning
+
+
+class _PostgresCursor:
+    """psycopg2 cursor wrapper providing sqlite3-compatible row access and lastrowid."""
+
+    def __init__(self, raw_cursor):
+        self._cur = raw_cursor
+        self.lastrowid = None
+
+    @property
+    def rowcount(self):
+        return self._cur.rowcount
+
+    def execute(self, sql: str, params=()):
+        translated, needs_ret = _translate_sql_for_postgres(sql)
+        if params:
+            self._cur.execute(translated, tuple(params))
+        else:
+            self._cur.execute(translated)
+        if needs_ret:
+            row = self._cur.fetchone()
+            self.lastrowid = row[0] if row else None
+        else:
+            self.lastrowid = None
+        return self
+
+    def _wrap(self, row):
+        if row is None:
+            return None
+        cols = [desc[0] for desc in (self._cur.description or [])]
+        return _CompatRow(cols, row)
+
+    def fetchone(self):
+        return self._wrap(self._cur.fetchone())
+
+    def fetchall(self):
+        rows = self._cur.fetchall()
+        cols = [desc[0] for desc in (self._cur.description or [])]
+        return [_CompatRow(cols, r) for r in rows]
+
+
+class _PostgresConnection:
+    """psycopg2 connection wrapper with clean commit/rollback/close context-manager lifecycle."""
+
+    def __init__(self, raw_conn):
+        self._conn = raw_conn
+
+    def cursor(self):
+        return _PostgresCursor(self._conn.cursor())
+
+    def execute(self, sql: str, params=()):
+        cur = self.cursor()
+        cur.execute(sql, params)
+        return cur
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        self._conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            if exc_type is None:
+                self._conn.commit()
+            else:
+                self._conn.rollback()
+        finally:
+            self._conn.close()
+        return False
+
+
 class Database:
-    """Thread-safe SQLite connection and relational schema manager."""
-    def __init__(self, db_path=Config.DB_PATH):
+    """Thread-safe dual-backend database manager (PostgreSQL via DATABASE_URL, SQLite default)."""
+
+    def __init__(self, db_path=Config.DB_PATH, database_url=None):
         self.db_path = db_path
+        url = (database_url if database_url is not None else Config.DATABASE_URL) or ""
+        if url.startswith("postgres://"):
+            url = url.replace("postgres://", "postgresql://", 1)
+        # Allow explicit SQLite test paths to stay on SQLite even if DATABASE_URL is set in env
+        if database_url is None and db_path != Config.DB_PATH:
+            url = ""
+        self.database_url = url.strip()
+        self.backend = "postgresql" if self.database_url.startswith("postgresql://") else "sqlite"
         self.lock = threading.Lock()
         self.init_db()
 
     def get_connection(self):
+        if self.backend == "postgresql":
+            import psycopg2
+            raw_conn = psycopg2.connect(self.database_url)
+            return _PostgresConnection(raw_conn)
         conn = sqlite3.connect(self.db_path, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
         return conn
 
+    def _seed_defaults(self, cur):
+        """Seeds default departments, rules, and initial accounts idempotently across both DB backends."""
+        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        # Seed initial departments if empty
+        cur.execute("SELECT COUNT(*) FROM departments")
+        if cur.fetchone()[0] == 0:
+            depts = [
+                ("Computer Science", "CS"),
+                ("Information Technology", "IT"),
+                ("Electronics & Comm.", "ECE"),
+                ("Human Resources", "HR"),
+                ("Administration", "ADMIN"),
+            ]
+            for d_name, d_code in depts:
+                cur.execute(
+                    "INSERT INTO departments (name, code, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                    (d_name, d_code, now),
+                )
+
+        # Seed initial attendance rules if empty
+        cur.execute("SELECT COUNT(*) FROM attendance_rules")
+        if cur.fetchone()[0] == 0:
+            cur.execute(
+                """
+                INSERT INTO attendance_rules
+                (rule_name, work_start_time, late_threshold_time, work_end_time, min_attendance_percent, is_active, updated_at)
+                VALUES ('Default Standard Policy', '09:00 AM', '09:15 AM', '05:00 PM', 75.0, 1, ?)
+                """,
+                (now,),
+            )
+
+        # Ensure EMP001 demo profile exists before linking foreign key (important on fresh PostgreSQL DB)
+        cur.execute(
+            """
+            INSERT INTO employees (employee_code, full_name, email, department_id, designation_class, joining_date, status, created_at)
+            VALUES ('EMP001', 'Demo Student', 'emp001@attendance.studio',
+                    (SELECT id FROM departments WHERE code = 'CS' LIMIT 1), 'Enrolled Student', ?, 'active', ?)
+            ON CONFLICT(employee_code) DO NOTHING
+            """,
+            (now, now),
+        )
+        cur.execute("SELECT id FROM employees WHERE employee_code = 'EMP001' LIMIT 1")
+        emp001_row = cur.fetchone()
+        emp001_id = emp001_row[0] if emp001_row else None
+
+        # Seed initial administrative, faculty, and demo student accounts
+        users_to_seed = [
+            ("admin", "admin@attendance.studio", "Admin@123", "admin", None),
+            ("teacher", "teacher@attendance.studio", "Teacher@123", "teacher_hr", None),
+            ("misba", "misba@attendance.studio", "Misba@123", "teacher_hr", None),
+            ("EMP001", "emp001@attendance.studio", "Student@123", "student_employee", emp001_id),
+        ]
+        for u, email, pwd, role, eid in users_to_seed:
+            pwd_h = hash_password(pwd)
+            cur.execute(
+                """
+                INSERT INTO users (username, email, password_hash, role, employee_id, status, created_at)
+                VALUES (?, ?, ?, ?, ?, 'active', ?)
+                ON CONFLICT DO NOTHING
+                """,
+                (u, email, pwd_h, role, eid, now),
+            )
+
+        # Auto-sync existing 'students' table to 'employees' & 'users'
+        cur.execute("SELECT serial_no, student_id, name, registered_at FROM students")
+        existing_students = cur.fetchall()
+        for s in existing_students:
+            sid_str = str(s["student_id"])
+            sname = str(s["name"])
+            reg_at = s["registered_at"] or now
+            cur.execute(
+                """
+                INSERT INTO employees (employee_code, full_name, email, department_id, designation_class, joining_date, created_at)
+                VALUES (?, ?, ?, (SELECT id FROM departments ORDER BY id ASC LIMIT 1), 'Enrolled Student', ?, ?)
+                ON CONFLICT(employee_code) DO NOTHING
+                """,
+                (sid_str, sname, f"{sid_str}@student.local", reg_at, reg_at),
+            )
+            pwd_h = hash_password(f"{sid_str}@123")
+            cur.execute(
+                """
+                INSERT INTO users (username, email, password_hash, role, employee_id, status, created_at)
+                VALUES (?, ?, ?, 'student_employee', (SELECT id FROM employees WHERE employee_code = ?), 'active', ?)
+                ON CONFLICT(username) DO NOTHING
+                """,
+                (sid_str, f"{sid_str}@student.local", pwd_h, sid_str, reg_at),
+            )
+
     def init_db(self):
         with self.lock:
+            if self.backend == "postgresql":
+                schema_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "postgres_schema.sql")
+                with open(schema_path, "r", encoding="utf-8") as f:
+                    schema_sql = f.read()
+                with self.get_connection() as conn:
+                    cur = conn.cursor()
+                    cur._cur.execute(schema_sql)
+                    self._seed_defaults(cur)
+                    conn.commit()
+                return
+
             with self.get_connection() as conn:
                 cur = conn.cursor()
 
@@ -299,67 +569,8 @@ class Database:
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone);")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_parent_alerts_date ON parent_alert_logs(alert_date, student_code);")
 
-                # Seed initial departments if empty
-                cur.execute("SELECT COUNT(*) FROM departments")
-                if cur.fetchone()[0] == 0:
-                    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    depts = [
-                        ("Computer Science", "CS"),
-                        ("Information Technology", "IT"),
-                        ("Electronics & Comm.", "ECE"),
-                        ("Human Resources", "HR"),
-                        ("Administration", "ADMIN")
-                    ]
-                    for d_name, d_code in depts:
-                        cur.execute("INSERT OR IGNORE INTO departments (name, code, created_at) VALUES (?, ?, ?)",
-                                    (d_name, d_code, now))
-
-                # Seed initial attendance rules if empty
-                cur.execute("SELECT COUNT(*) FROM attendance_rules")
-                if cur.fetchone()[0] == 0:
-                    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    cur.execute('''
-                        INSERT INTO attendance_rules 
-                        (rule_name, work_start_time, late_threshold_time, work_end_time, min_attendance_percent, is_active, updated_at)
-                        VALUES ('Default Standard Policy', '09:00 AM', '09:15 AM', '05:00 PM', 75.0, 1, ?)
-                    ''', (now,))
-
-                # Seed initial administrative and faculty accounts
-                now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                users_to_seed = [
-                    ("admin", "admin@attendance.studio", "Admin@123", "admin", None),
-                    ("teacher", "teacher@attendance.studio", "Teacher@123", "teacher_hr", None),
-                    ("misba", "misba@attendance.studio", "Misba@123", "teacher_hr", None),
-                    ("EMP001", "emp001@attendance.studio", "Student@123", "student_employee", 1)
-                ]
-                for u, email, pwd, role, eid in users_to_seed:
-                    pwd_h = hash_password(pwd)
-                    cur.execute('''
-                        INSERT OR IGNORE INTO users (username, email, password_hash, role, employee_id, status, created_at)
-                        VALUES (?, ?, ?, ?, ?, 'active', ?)
-                    ''', (u, email, pwd_h, role, eid, now))
-
-                # Auto-sync existing 'students' table to 'employees' table so existing students appear seamlessly
-                cur.execute("SELECT serial_no, student_id, name, registered_at FROM students")
-                existing_students = cur.fetchall()
-                for s in existing_students:
-                    sid_str = str(s["student_id"])
-                    sname = str(s["name"])
-                    reg_at = s["registered_at"] or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    cur.execute('''
-                        INSERT INTO employees (employee_code, full_name, email, department_id, designation_class, joining_date, created_at)
-                        VALUES (?, ?, ?, 1, 'Enrolled Student', ?, ?)
-                        ON CONFLICT(employee_code) DO NOTHING
-                    ''', (sid_str, sname, f"{sid_str}@student.local", reg_at, reg_at))
-
-                    # Ensure each student has their own unique user login account & distinct password
-                    pwd_h = hash_password(f"{sid_str}@123")
-                    cur.execute('''
-                        INSERT INTO users (username, email, password_hash, role, employee_id, status, created_at)
-                        VALUES (?, ?, ?, 'student_employee', (SELECT id FROM employees WHERE employee_code = ?), 'active', ?)
-                        ON CONFLICT(username) DO NOTHING
-                    ''', (sid_str, f"{sid_str}@student.local", pwd_h, sid_str, reg_at))
-
+                # Seed default departments, rules, accounts & sync legacy students
+                self._seed_defaults(cur)
                 conn.commit()
 
 # Global database instance

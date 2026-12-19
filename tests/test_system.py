@@ -631,5 +631,79 @@ class TestAttendanceSystem(unittest.TestCase):
                 cur.execute("DELETE FROM notifications WHERE message LIKE ? OR title LIKE ?", (f"%{code}%", "%Parent Alert Test Student%"))
                 conn.commit()
 
+    def test_12_postgres_compat_adapter(self):
+        """Verify PostgreSQL SQL translation, row wrapper, connection lifecycle, and schema completeness."""
+        import os
+        from backend.models.database import _translate_sql_for_postgres, _CompatRow, _PostgresConnection
+
+        # 1. Placeholder translation preserves '?' inside string literals
+        sql, ret = _translate_sql_for_postgres("SELECT * FROM users WHERE note = 'why?' AND username = ? AND email LIKE ?")
+        self.assertFalse(ret)
+        self.assertEqual(sql, "SELECT * FROM users WHERE note = 'why?' AND username = %s AND email LIKE %s")
+
+        # 2. INSERT adds RETURNING id (and serial_no for students, skips email_config/sms_config & ON CONFLICT DO NOTHING)
+        sql_u, ret_u = _translate_sql_for_postgres("INSERT INTO users (username) VALUES (?)")
+        self.assertTrue(ret_u)
+        self.assertTrue(sql_u.endswith("RETURNING id"))
+
+        sql_s, ret_s = _translate_sql_for_postgres("INSERT INTO students (student_id, name) VALUES (?, ?)")
+        self.assertTrue(ret_s)
+        self.assertTrue(sql_s.endswith("RETURNING serial_no"))
+
+        sql_ign, ret_ign = _translate_sql_for_postgres("INSERT INTO students (student_id, name) VALUES (?, ?) ON CONFLICT(student_id) DO NOTHING")
+        self.assertFalse(ret_ign)
+        self.assertNotIn("RETURNING", sql_ign)
+
+        sql_ec, ret_ec = _translate_sql_for_postgres("INSERT INTO email_config (id, smtp_host) VALUES (1, ?)")
+        self.assertFalse(ret_ec)
+
+        # 3. COLLATE NOCASE & INSERT OR IGNORE translation
+        sql_nc, _ = _translate_sql_for_postgres("SELECT id FROM users WHERE u.email = ? COLLATE NOCASE")
+        self.assertIn("LOWER(u.email) = LOWER(%s)", sql_nc)
+        sql_oi, ret_oi = _translate_sql_for_postgres("INSERT OR IGNORE INTO departments (name) VALUES (?)")
+        self.assertFalse(ret_oi)
+        self.assertIn("ON CONFLICT DO NOTHING", sql_oi)
+
+        # 4. _CompatRow supports both dict key and positional indexing
+        row = _CompatRow(["id", "username"], (42, "admin"))
+        self.assertEqual(row["id"], 42)
+        self.assertEqual(row[0], 42)
+        self.assertEqual(row["username"], "admin")
+        self.assertEqual(row[1], "admin")
+        self.assertEqual(dict(row), {"id": 42, "username": "admin"})
+
+        # 5. _PostgresConnection commits on clean exit, rolls back on error, always closes
+        class FakeRawConn:
+            def __init__(self):
+                self.committed = False
+                self.rolled_back = False
+                self.closed = False
+            def commit(self): self.committed = True
+            def rollback(self): self.rolled_back = True
+            def close(self): self.closed = True
+
+        rc1 = FakeRawConn()
+        with _PostgresConnection(rc1):
+            pass
+        self.assertTrue(rc1.committed and rc1.closed and not rc1.rolled_back)
+
+        rc2 = FakeRawConn()
+        with self.assertRaises(RuntimeError):
+            with _PostgresConnection(rc2):
+                raise RuntimeError("boom")
+        self.assertTrue(rc2.rolled_back and rc2.closed and not rc2.committed)
+
+        # 6. postgres_schema.sql includes every required table
+        schema_path = os.path.join(BASE_DIR, "backend", "models", "postgres_schema.sql")
+        with open(schema_path, "r", encoding="utf-8") as f:
+            schema_txt = f.read()
+        for tbl in (
+            "departments", "employees", "users", "students", "attendance",
+            "face_embeddings", "attendance_rules", "leaves", "holidays",
+            "timetable", "audit_logs", "notifications", "otp_challenges",
+            "email_config", "sms_config", "parent_alert_logs"
+        ):
+            self.assertIn(f"CREATE TABLE IF NOT EXISTS {tbl}", schema_txt)
+
 if __name__ == "__main__":
     unittest.main()

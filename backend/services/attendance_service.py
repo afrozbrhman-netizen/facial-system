@@ -611,8 +611,8 @@ class AttendanceService:
                 term = f"%{search}%"
                 params.extend([term, term, term])
 
-            # Count total matching
-            count_query = f"SELECT COUNT(*) FROM ({query})"
+            # Count total matching (aliased subquery for PostgreSQL compatibility)
+            count_query = f"SELECT COUNT(*) FROM ({query}) AS _count_sub"
             cur.execute(count_query, params)
             total_count = cur.fetchone()[0]
 

@@ -62,6 +62,6 @@ This repository includes `Dockerfile`, `.dockerignore`, `.env.example`, and `ren
 4. **Optional pending configuration in Render Environment** (or directly in **Admin UI → Shift Rules & Setup**):
    - **Real Email OTP & Alerts**: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `OTP_DEMO_MODE=false`
    - **Real Phone SMS OTP & Parent Absent SMS**: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`
-   - **Persistent Cloud Database (PostgreSQL)**: See `backend/models/postgres_schema.sql`, `requirements-postgres.txt`, and `scripts/migrate_sqlite_to_postgres.py`. *(Note: the active runtime driver in `backend/models/database.py` currently uses SQLite `attendance.db`; switching queries to PostgreSQL is required before setting `DATABASE_URL` in production.)*
+   - **Persistent Cloud Database (PostgreSQL)**: `backend/models/database.py` now **automatically switches to PostgreSQL** whenever `DATABASE_URL` is set (`psycopg2-binary` is included in `requirements.txt`), auto-applying `backend/models/postgres_schema.sql` on startup. To copy existing local data once, run `scripts/migrate_sqlite_to_postgres.py`.
 
 See `.env.example` for the full list of supported environment variables.
