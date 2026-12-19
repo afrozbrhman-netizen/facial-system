@@ -35,16 +35,22 @@ class Config:
     LIVENESS_EAR_THRESHOLD = float(os.environ.get("LIVENESS_EAR_THRESHOLD", 0.22)) # Eye Aspect Ratio for blink
     LIVENESS_BLUR_THRESHOLD = float(os.environ.get("LIVENESS_BLUR_THRESHOLD", 60.0)) # Laplacian variance
 
-    # OTP & SMTP Email Configuration
+    # OTP & SMTP Email Configuration (supports both SMTP_* and Flask-Mail MAIL_* env var names)
     OTP_EXPIRY_MINUTES = int(os.environ.get("OTP_EXPIRY_MINUTES", 5))
     OTP_MAX_ATTEMPTS = int(os.environ.get("OTP_MAX_ATTEMPTS", 5))
     OTP_RESEND_COOLDOWN_SECONDS = int(os.environ.get("OTP_RESEND_COOLDOWN_SECONDS", 30))
-    SMTP_HOST = os.environ.get("SMTP_HOST", "").strip()
-    SMTP_PORT = int(os.environ.get("SMTP_PORT", 587))
-    SMTP_USER = os.environ.get("SMTP_USER", "").strip()
-    SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "").strip()
-    SMTP_FROM = os.environ.get("SMTP_FROM", "").strip() or os.environ.get("SMTP_USER", "").strip()
-    SMTP_USE_TLS = os.environ.get("SMTP_USE_TLS", "true").strip().lower() in ("1", "true", "yes")
+    SMTP_USER = (os.environ.get("SMTP_USER") or os.environ.get("MAIL_USERNAME") or "").strip()
+    SMTP_PASSWORD = (os.environ.get("SMTP_PASSWORD") or os.environ.get("MAIL_PASSWORD") or "").strip()
+    _raw_smtp_host = (os.environ.get("SMTP_HOST") or os.environ.get("MAIL_SERVER") or "").strip()
+    SMTP_HOST = _raw_smtp_host or ("smtp.gmail.com" if SMTP_USER.lower().endswith("@gmail.com") else "")
+    SMTP_PORT = int(os.environ.get("SMTP_PORT") or os.environ.get("MAIL_PORT") or 587)
+    SMTP_FROM = (
+        os.environ.get("SMTP_FROM")
+        or os.environ.get("MAIL_DEFAULT_SENDER")
+        or SMTP_USER
+        or ""
+    ).strip()
+    SMTP_USE_TLS = (os.environ.get("SMTP_USE_TLS") or os.environ.get("MAIL_USE_TLS") or "true").strip().lower() in ("1", "true", "yes")
     _smtp_configured = bool(SMTP_HOST and SMTP_USER and SMTP_PASSWORD)
     _otp_demo_env = os.environ.get("OTP_DEMO_MODE", "").strip().lower()
     OTP_DEMO_MODE = (_otp_demo_env in ("1", "true", "yes")) if _otp_demo_env else (not _smtp_configured)
