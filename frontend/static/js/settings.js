@@ -52,6 +52,14 @@ const Settings = {
         if (lateEl) lateEl.value = r.late_threshold_time || "09:15 AM";
         if (endEl) endEl.value = r.work_end_time || "05:00 PM";
         if (pctEl) pctEl.value = r.min_attendance_percent || 75;
+        const geoEn = document.getElementById("rule-geofence-enabled");
+        const geoLat = document.getElementById("rule-geo-lat");
+        const geoLng = document.getElementById("rule-geo-lng");
+        const geoRad = document.getElementById("rule-geo-radius");
+        if (geoEn) geoEn.checked = Boolean(r.geofence_enabled);
+        if (geoLat) geoLat.value = r.geofence_lat ?? "";
+        if (geoLng) geoLng.value = r.geofence_lng ?? "";
+        if (geoRad) geoRad.value = r.geofence_radius_meters || 200;
       }
     } catch (err) {
       console.error("Error loading rules:", err);
@@ -63,6 +71,10 @@ const Settings = {
     const late = document.getElementById("rule-late-time").value.trim();
     const end = document.getElementById("rule-end-time").value.trim();
     const pct = parseFloat(document.getElementById("rule-min-pct").value);
+    const geofence_enabled = document.getElementById("rule-geofence-enabled")?.checked || false;
+    const geofence_lat = document.getElementById("rule-geo-lat")?.value || null;
+    const geofence_lng = document.getElementById("rule-geo-lng")?.value || null;
+    const geofence_radius_meters = parseInt(document.getElementById("rule-geo-radius")?.value, 10) || 200;
 
     try {
       const res = await API.request("/api/settings/rules", {
@@ -71,7 +83,11 @@ const Settings = {
           work_start_time: start,
           late_threshold_time: late,
           work_end_time: end,
-          min_attendance_percent: pct
+          min_attendance_percent: pct,
+          geofence_enabled,
+          geofence_lat,
+          geofence_lng,
+          geofence_radius_meters
         })
       });
 
@@ -147,13 +163,14 @@ const Settings = {
   async createUser() {
     const username = document.getElementById("new-user-username").value.trim();
     const email = document.getElementById("new-user-email").value.trim();
+    const phone = document.getElementById("new-user-phone")?.value.trim() || "";
     const password = document.getElementById("new-user-password").value;
     const role = document.getElementById("new-user-role").value;
 
     try {
       const res = await API.request("/api/auth/users", {
         method: "POST",
-        body: JSON.stringify({ username, email, password, role })
+        body: JSON.stringify({ username, email, phone, password, role })
       });
 
       if (res.success) {

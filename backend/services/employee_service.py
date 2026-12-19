@@ -2,6 +2,7 @@ import datetime
 from backend.models.database import db
 from backend.services.audit_service import audit_service
 from backend.services.biometric_service import biometric_service
+from backend.services.sms_service import normalize_phone, is_valid_phone
 
 class EmployeeService:
     """Enterprise Employee / Student Directory and Biometric Profile Management."""
@@ -71,7 +72,14 @@ class EmployeeService:
         code = str(data.get("employee_code", "")).strip()
         name = str(data.get("full_name", "")).strip()
         email = data.get("email", "").strip() or None
-        phone = data.get("phone", "").strip() or None
+        phone = normalize_phone(data.get("phone", "")) or None
+        parent_name = (data.get("parent_name") or "").strip() or None
+        parent_phone = normalize_phone(data.get("parent_phone", "")) or None
+        parent_email = (data.get("parent_email") or "").strip() or None
+        if parent_phone and not is_valid_phone(parent_phone):
+            return {"success": False, "message": "Invalid parent phone number (10–15 digits required)."}
+        if parent_email and "@" not in parent_email:
+            return {"success": False, "message": "Invalid parent email address."}
         dept_id = data.get("department_id")
         designation = data.get("designation_class", "Student")
         joining_date = data.get("joining_date") or datetime.date.today().isoformat()
@@ -92,9 +100,9 @@ class EmployeeService:
                 cur.execute("""
                     INSERT INTO employees (
                         employee_code, full_name, email, phone, department_id,
-                        designation_class, joining_date, status, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)
-                """, (code, name, email, phone, dept_id, designation, joining_date, now_str))
+                        designation_class, joining_date, parent_name, parent_phone, parent_email, status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+                """, (code, name, email, phone, dept_id, designation, joining_date, parent_name, parent_phone, parent_email, now_str))
                 emp_id = cur.lastrowid
 
                 # Synchronize to legacy 'students' table for Tkinter main.py compatibility
@@ -122,14 +130,15 @@ class EmployeeService:
                     user_role = "student_employee"
 
                 cur.execute("""
-                    INSERT INTO users (username, email, password_hash, role, employee_id, status, created_at)
-                    VALUES (?, ?, ?, ?, ?, 'active', ?)
+                    INSERT INTO users (username, email, phone, password_hash, role, employee_id, status, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'active', ?)
                     ON CONFLICT(username) DO UPDATE SET 
                         password_hash = excluded.password_hash,
                         role = excluded.role,
                         employee_id = excluded.employee_id,
-                        email = COALESCE(excluded.email, users.email)
-                """, (code, email, pwd_hash, user_role, emp_id, now_str))
+                        email = COALESCE(excluded.email, users.email),
+                        phone = COALESCE(excluded.phone, users.phone)
+                """, (code, email, phone, pwd_hash, user_role, emp_id, now_str))
 
                 conn.commit()
 
@@ -225,20 +234,43 @@ class EmployeeService:
             if not existing:
                 return {"success": False, "message": "Employee not found."}
 
+            new_email = data.get("email", existing["email"])
+            raw_phone = data.get("phone", existing["phone"])
+            new_phone = normalize_phone(raw_phone) if raw_phone else None
+            new_parent_name = (data.get("parent_name") if "parent_name" in data else existing["parent_name"])
+            new_parent_name = (new_parent_name or "").strip() or None
+            raw_parent_phone = data.get("parent_phone") if "parent_phone" in data else existing["parent_phone"]
+            new_parent_phone = normalize_phone(raw_parent_phone) if raw_parent_phone else None
+            if new_parent_phone and not is_valid_phone(new_parent_phone):
+                return {"success": False, "message": "Invalid parent phone number (10–15 digits required)."}
+            new_parent_email = (data.get("parent_email") if "parent_email" in data else existing["parent_email"])
+            new_parent_email = (new_parent_email or "").strip() or None
+            if new_parent_email and "@" not in new_parent_email:
+                return {"success": False, "message": "Invalid parent email address."}
             cur.execute("""
                 UPDATE employees
                 SET full_name = ?, email = ?, phone = ?, department_id = ?,
-                    designation_class = ?, status = ?
+                    designation_class = ?, parent_name = ?, parent_phone = ?, parent_email = ?, status = ?
                 WHERE id = ?
             """, (
                 data.get("full_name", existing["full_name"]),
-                data.get("email", existing["email"]),
-                data.get("phone", existing["phone"]),
+                new_email,
+                new_phone,
                 data.get("department_id", existing["department_id"]),
                 data.get("designation_class", existing["designation_class"]),
+                new_parent_name,
+                new_parent_phone,
+                new_parent_email,
                 data.get("status", existing["status"]),
                 emp_id
             ))
+            # Keep linked user's email & phone synced for OTP authentication
+            cur.execute("""
+                UPDATE users
+                SET phone = COALESCE(?, phone),
+                    email = COALESCE(?, email)
+                WHERE employee_id = ?
+            """, (new_phone, new_email, emp_id))
             conn.commit()
 
         audit_service.log_action("EMPLOYEE_UPDATED", username=actor, entity_type="employee", entity_id=str(emp_id), details=f"Updated employee ID {emp_id}")

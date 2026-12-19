@@ -63,6 +63,15 @@ const Employees = {
         await this.submitResetPassword();
       });
     }
+
+    // Parent/Guardian contact edit form submit
+    const parentForm = document.getElementById("parent-contact-form");
+    if (parentForm) {
+      parentForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        await this.submitParentContact();
+      });
+    }
   },
 
   async loadDepartments() {
@@ -90,7 +99,7 @@ const Employees = {
     const deptId = document.getElementById("emp-dept-filter")?.value || "";
 
     try {
-      tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-dim); padding: 30px;">Loading directory...</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-dim); padding: 30px;">Loading directory...</td></tr>`;
 
       const queryParams = new URLSearchParams();
       if (search) queryParams.append("search", search);
@@ -98,7 +107,7 @@ const Employees = {
 
       const res = await API.request(`/api/employees?${queryParams.toString()}`);
       if (!res.success || !res.employees.length) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-dim); padding: 30px;">No matching employees or students found.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-dim); padding: 30px;">No matching employees or students found.</td></tr>`;
         return;
       }
 
@@ -109,6 +118,9 @@ const Employees = {
           : `<div style="width: 34px; height: 34px; border-radius: 50%; background: #334155; display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 12px; color: #fff;">${emp.full_name.charAt(0)}</div>`;
 
         const hasFace = emp.face_samples_count > 0;
+        const parentInfo = emp.parent_phone || emp.parent_email
+          ? `<div style="font-size:12px;color:#fff;">${emp.parent_name || 'Parent'}</div><div style="font-size:11px;color:var(--accent);">${emp.parent_phone || ''}${emp.parent_phone && emp.parent_email ? ' • ' : ''}${emp.parent_email || ''}</div>`
+          : `<span style="font-size:11.5px;color:var(--text-dim);">Not added</span>`;
 
         return `
           <tr>
@@ -124,6 +136,7 @@ const Employees = {
             <td><code style="color: var(--accent);">${emp.employee_code}</code></td>
             <td>${emp.department_name || 'General'}</td>
             <td>${emp.designation_class || 'Student'}</td>
+            <td>${parentInfo}</td>
             <td>
               <span class="badge ${hasFace ? 'badge-success' : 'badge-warning'}">
                 ${hasFace ? `Enrolled (${emp.face_samples_count})` : 'No Face Data'}
@@ -133,7 +146,10 @@ const Employees = {
               <span class="badge ${emp.status === 'active' ? 'badge-success' : 'badge-danger'}">${emp.status}</span>
             </td>
             <td>
-              <div style="display: flex; gap: 6px;">
+              <div style="display: flex; gap: 6px; flex-wrap: nowrap;">
+                <button class="btn btn-secondary btn-sm" title="Add/Edit Parent Contact" onclick="Employees.openParentModal(${emp.id}, '${encodeURIComponent(emp.full_name)}', '${encodeURIComponent(emp.parent_name || '')}', '${encodeURIComponent(emp.parent_phone || '')}', '${encodeURIComponent(emp.parent_email || '')}')">
+                  Parent
+                </button>
                 <button class="btn btn-secondary btn-sm" title="Enroll Facial Biometrics" onclick="Employees.openFaceModal(${emp.id}, '${encodeURIComponent(emp.full_name)}')">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
                   Face
@@ -175,6 +191,9 @@ const Employees = {
     const designation = document.getElementById("add-emp-designation").value.trim();
     const role = document.getElementById("add-emp-role")?.value || "student_employee";
     const password = document.getElementById("add-emp-password")?.value.trim();
+    const parent_name = document.getElementById("add-emp-parent-name")?.value.trim() || "";
+    const parent_phone = document.getElementById("add-emp-parent-phone")?.value.trim() || "";
+    const parent_email = document.getElementById("add-emp-parent-email")?.value.trim() || "";
 
     try {
       const res = await API.request("/api/employees", {
@@ -187,7 +206,10 @@ const Employees = {
           department_id: deptId ? parseInt(deptId) : null,
           designation_class: designation || "Student",
           role: role,
-          password: password || undefined
+          password: password || undefined,
+          parent_name: parent_name || undefined,
+          parent_phone: parent_phone || undefined,
+          parent_email: parent_email || undefined
         })
       });
 
@@ -206,6 +228,48 @@ const Employees = {
       }
     } catch (err) {
       API.showToast("Failed to create employee.", "error");
+    }
+  },
+
+  openParentModal(empId, encName, encPName, encPPhone, encPEmail) {
+    this.currentParentEmpId = empId;
+    const name = decodeURIComponent(encName);
+    const title = document.getElementById("parent-modal-title");
+    const sub = document.getElementById("parent-modal-subtitle");
+    if (title) title.textContent = `Parent Contact — ${name}`;
+    if (sub) sub.textContent = "SMS/email alerts are sent to this contact whenever the student is marked absent.";
+    document.getElementById("edit-parent-name").value = decodeURIComponent(encPName || "");
+    document.getElementById("edit-parent-phone").value = decodeURIComponent(encPPhone || "");
+    document.getElementById("edit-parent-email").value = decodeURIComponent(encPEmail || "");
+    const modal = document.getElementById("modal-parent-contact");
+    if (modal) modal.classList.add("active");
+  },
+
+  closeParentModal() {
+    this.currentParentEmpId = null;
+    const modal = document.getElementById("modal-parent-contact");
+    if (modal) modal.classList.remove("active");
+  },
+
+  async submitParentContact() {
+    if (!this.currentParentEmpId) return;
+    const parent_name = document.getElementById("edit-parent-name").value.trim();
+    const parent_phone = document.getElementById("edit-parent-phone").value.trim();
+    const parent_email = document.getElementById("edit-parent-email").value.trim();
+    try {
+      const res = await API.request(`/api/employees/${this.currentParentEmpId}`, {
+        method: "PUT",
+        body: JSON.stringify({ parent_name, parent_phone, parent_email })
+      });
+      if (res.success) {
+        API.showToast("Parent contact saved!", "success");
+        this.closeParentModal();
+        await this.loadEmployees();
+      } else {
+        API.showToast(res.message || "Failed to save parent contact.", "error");
+      }
+    } catch {
+      API.showToast("Failed to save parent contact.", "error");
     }
   },
 

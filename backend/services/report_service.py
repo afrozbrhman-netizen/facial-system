@@ -1,11 +1,16 @@
 import io
+import calendar
 import datetime
 import pandas as pd
 from backend.models.database import db
 from backend.services.attendance_service import attendance_service
+from backend.services.audit_service import audit_service
+from backend.services.email_service import email_service
+from backend.services.leave_service import leave_service, _parse_iso_date
+from backend.services.pdf_service import build_attendance_pdf
 
 class ReportService:
-    """Analytics, Statistics, and Multi-Format Report Exporter (Excel, CSV, HTML)."""
+    """Analytics, Calendar Heatmap, Alerts, and Multi-Format Report Exporter (Excel, CSV, PDF, HTML)."""
 
     @staticmethod
     def get_dashboard_summary() -> dict:
@@ -98,43 +103,258 @@ class ReportService:
 
     @staticmethod
     def get_low_attendance_employees(threshold_pct: float = 75.0) -> list:
-        """Identifies enrolled individuals whose attendance is below policy threshold."""
+        """Identifies enrolled individuals below policy threshold, excluding holidays & approved leaves."""
+        holidays_map = leave_service.get_holiday_dates_map()
+        leaves_map = leave_service.get_approved_leave_dates_map()
+
         with db.get_connection() as conn:
             cur = conn.cursor()
 
-            # Find distinct attendance dates in system (total class/work sessions)
-            cur.execute("SELECT COUNT(DISTINCT date) FROM attendance")
-            total_sessions = cur.fetchone()[0] or 1
+            # Collect distinct attendance dates in system, excluding holidays
+            cur.execute("SELECT DISTINCT date FROM attendance")
+            all_session_dates = set()
+            for r in cur.fetchall():
+                d_obj = _parse_iso_date(r["date"])
+                if d_obj:
+                    d_iso = d_obj.strftime("%Y-%m-%d")
+                    if d_iso not in holidays_map:
+                        all_session_dates.add(d_iso)
 
             cur.execute("""
                 SELECT e.id, e.employee_code, e.full_name, e.email, e.phone,
-                       d.name as department_name, e.designation_class,
-                       COUNT(DISTINCT a.date) as attended_sessions
+                       d.name as department_name, e.designation_class
                 FROM employees e
                 LEFT JOIN departments d ON e.department_id = d.id
-                LEFT JOIN attendance a ON e.employee_code = a.student_id AND a.status = 'Present'
                 WHERE e.status = 'active'
-                GROUP BY e.id
             """)
-            rows = cur.fetchall()
+            employees = cur.fetchall()
+
+            # Map employee_code -> set of present ISO dates
+            present_map = {}
+            cur.execute("SELECT student_id, date FROM attendance WHERE status = 'Present'")
+            for r in cur.fetchall():
+                d_obj = _parse_iso_date(r["date"])
+                if d_obj:
+                    present_map.setdefault(str(r["student_id"]), set()).add(d_obj.strftime("%Y-%m-%d"))
 
             low_list = []
-            for r in rows:
-                att_sessions = r["attended_sessions"]
-                pct = round((att_sessions / total_sessions * 100), 1) if total_sessions > 0 else 0.0
+            for r in employees:
+                emp_id = r["id"]
+                emp_code = str(r["employee_code"])
+                emp_leaves = leaves_map.get(emp_id, set())
+                emp_present = present_map.get(emp_code, set()) - set(holidays_map.keys())
+
+                # Effective required sessions excludes approved leave days
+                effective_sessions = all_session_dates - emp_leaves
+                total_sessions = len(effective_sessions) if effective_sessions else max(len(all_session_dates), 1)
+                attended_sessions = len(emp_present & effective_sessions) if effective_sessions else len(emp_present)
+                pct = round(min(100.0, (attended_sessions / total_sessions * 100)), 1) if total_sessions > 0 else 0.0
                 if pct < threshold_pct:
                     low_list.append({
-                        "employee_id": r["id"],
-                        "employee_code": r["employee_code"],
+                        "employee_id": emp_id,
+                        "employee_code": emp_code,
                         "full_name": r["full_name"],
                         "email": r["email"],
                         "department": r["department_name"] or "General",
                         "designation": r["designation_class"],
-                        "attended_sessions": att_sessions,
+                        "attended_sessions": attended_sessions,
+                        "approved_leave_days": len(emp_leaves & all_session_dates),
                         "total_sessions": total_sessions,
                         "percentage": pct
                     })
             return sorted(low_list, key=lambda x: x["percentage"])
+
+    @staticmethod
+    def get_calendar_heatmap(month_str: str = None, employee_code: str = None) -> dict:
+        """Builds a monthly day-by-day status map (Present/Late/Leave/Holiday/Absent/Weekend/Future)."""
+        today = datetime.date.today()
+        if month_str:
+            try:
+                year, month = [int(x) for x in month_str.split("-")[:2]]
+                if not (1 <= month <= 12):
+                    raise ValueError()
+            except Exception:
+                year, month = today.year, today.month
+        else:
+            year, month = today.year, today.month
+
+        holidays_map = leave_service.get_holiday_dates_map()
+        leaves_map = leave_service.get_approved_leave_dates_map()
+        num_days = calendar.monthrange(year, month)[1]
+        first_weekday = datetime.date(year, month, 1).weekday()  # 0=Mon..6=Sun
+
+        emp_id = None
+        emp_name = "All Staff & Students"
+        if employee_code:
+            with db.get_connection() as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT id, full_name FROM employees WHERE employee_code = ?", (str(employee_code),))
+                row = cur.fetchone()
+                if row:
+                    emp_id = row["id"]
+                    emp_name = f"{row['full_name']} ({employee_code})"
+
+        day_records = {}
+        with db.get_connection() as conn:
+            cur = conn.cursor()
+            if employee_code:
+                cur.execute("SELECT date, status, shift_status FROM attendance WHERE student_id = ?", (str(employee_code),))
+            else:
+                cur.execute("SELECT date, status, shift_status FROM attendance")
+            for r in cur.fetchall():
+                d_obj = _parse_iso_date(r["date"])
+                if not d_obj or d_obj.year != year or d_obj.month != month:
+                    continue
+                d_iso = d_obj.strftime("%Y-%m-%d")
+                info = day_records.setdefault(d_iso, {"present": 0, "late": 0, "absent": 0})
+                if r["status"] == "Present":
+                    info["present"] += 1
+                    if r["shift_status"] == "Late":
+                        info["late"] += 1
+                else:
+                    info["absent"] += 1
+
+        emp_leave_dates = leaves_map.get(emp_id, set()) if emp_id else set()
+        days = []
+        counts = {"present": 0, "late": 0, "absent": 0, "leave": 0, "holiday": 0}
+
+        for day_num in range(1, num_days + 1):
+            d = datetime.date(year, month, day_num)
+            d_iso = d.strftime("%Y-%m-%d")
+            rec = day_records.get(d_iso)
+            note = ""
+
+            if d_iso in holidays_map:
+                status = "holiday"
+                note = holidays_map[d_iso]
+                counts["holiday"] += 1
+            elif employee_code and d_iso in emp_leave_dates:
+                status = "leave"
+                note = "Approved Leave"
+                counts["leave"] += 1
+            elif rec and rec["present"] > 0:
+                if employee_code and rec["late"] > 0:
+                    status = "late"
+                    note = "Late Check-In"
+                    counts["late"] += 1
+                else:
+                    status = "present"
+                    note = f"{rec['present']} present" + (f", {rec['late']} late" if rec["late"] else "")
+                    counts["present"] += 1
+            elif d > today:
+                status = "future"
+            elif d.weekday() >= 5:
+                status = "weekend"
+            else:
+                if employee_code:
+                    status = "absent" if (rec and rec["absent"] > 0) or (d <= today) else "none"
+                    if status == "absent":
+                        counts["absent"] += 1
+                else:
+                    status = "none"
+
+            days.append({
+                "date": d_iso,
+                "day": day_num,
+                "weekday": d.weekday(),
+                "status": status,
+                "present_count": rec["present"] if rec else 0,
+                "late_count": rec["late"] if rec else 0,
+                "note": note,
+            })
+
+        return {
+            "month": f"{year:04d}-{month:02d}",
+            "month_label": datetime.date(year, month, 1).strftime("%B %Y"),
+            "first_weekday": first_weekday,
+            "employee_code": employee_code,
+            "employee_label": emp_name,
+            "summary": counts,
+            "days": days,
+        }
+
+    @staticmethod
+    def send_low_attendance_alerts(threshold_pct: float = 75.0, actor: str = "Admin") -> dict:
+        """Creates in-app warnings and emails all students/employees below threshold."""
+        flagged = ReportService.get_low_attendance_employees(threshold_pct=threshold_pct)
+        if not flagged:
+            return {"success": True, "notified": 0, "emailed": 0, "message": f"No users are currently below {threshold_pct}%."}
+
+        smtp_ready = email_service.get_effective_config()["configured"]
+        notified = 0
+        emailed = 0
+
+        with db.get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT employee_id, id FROM users WHERE employee_id IS NOT NULL")
+            emp_to_user = {r["employee_id"]: r["id"] for r in cur.fetchall()}
+
+        for item in flagged:
+            uid = emp_to_user.get(item["employee_id"])
+            msg = (
+                f"Your attendance is currently {item['percentage']}% "
+                f"({item['attended_sessions']}/{item['total_sessions']} sessions), "
+                f"below the required {threshold_pct:.0f}%."
+            )
+            audit_service.create_notification(
+                title="Low Attendance Warning",
+                message=msg,
+                user_id=uid,
+                notif_type="warning",
+            )
+            notified += 1
+
+            email_addr = item.get("email") or ""
+            if smtp_ready and "@" in email_addr and not email_addr.endswith(".local"):
+                ok, _ = email_service.send_email(
+                    email_addr,
+                    subject=f"Attendance Alert: {item['percentage']}% (Below {threshold_pct:.0f}%)",
+                    plain_body=f"Hello {item['full_name']},\n\n{msg}\n\nPlease contact your faculty/HR if you have approved leave.\n\n- Attendance Studio 2.0",
+                )
+                if ok:
+                    emailed += 1
+
+        audit_service.log_action(
+            "LOW_ATTENDANCE_ALERTS_SENT",
+            username=actor,
+            details=f"Notified {notified} user(s), emailed {emailed} (threshold {threshold_pct}%)",
+        )
+        email_note = f", emailed {emailed}" if smtp_ready else " (configure SMTP to also send emails)"
+        return {
+            "success": True,
+            "notified": notified,
+            "emailed": emailed,
+            "smtp_configured": smtp_ready,
+            "message": f"Sent {notified} in-app warning(s){email_note}.",
+        }
+
+    @staticmethod
+    def send_report_email(recipients: list, report_type: str = "daily", export_format: str = "excel", actor: str = "Admin") -> dict:
+        """Generates an Excel/CSV/PDF report and emails it as an attachment."""
+        if not email_service.get_effective_config()["configured"]:
+            return {"success": False, "message": "SMTP is not configured yet. Configure it in Shift Rules & Setup first."}
+
+        clean_recipients = [str(r).strip() for r in (recipients or []) if str(r).strip() and "@" in str(r)]
+        if not clean_recipients:
+            return {"success": False, "message": "Please provide at least one valid recipient email address."}
+
+        file_bytes, mime_type, filename = ReportService.generate_export(report_type=report_type, export_format=export_format)
+        today_str = datetime.date.today().strftime("%d-%m-%Y")
+        ok, err = email_service.send_email(
+            clean_recipients,
+            subject=f"Attendance Studio - {report_type.replace('_', ' ').title()} Report ({today_str})",
+            plain_body=f"Attached is the {report_type.replace('_', ' ')} attendance report generated on {today_str} by {actor}.",
+            attachments=[{"filename": filename, "bytes": file_bytes, "mime_type": mime_type}],
+        )
+        if not ok:
+            return {"success": False, "message": f"Failed to send report email: {err}"}
+
+        audit_service.log_action(
+            "REPORT_EMAILED",
+            username=actor,
+            details=f"Emailed {filename} to {', '.join(clean_recipients)}",
+        )
+        return {"success": True, "message": f"Report '{filename}' emailed to {len(clean_recipients)} recipient(s)."}
 
     @staticmethod
     def generate_export(report_type: str = "daily", export_format: str = "excel", 
@@ -191,7 +411,35 @@ class ReportService:
             filename_base = f"attendance_{report_type}_{timestamp}"
 
         # Export according to chosen format
-        if export_format == "csv":
+        if export_format == "pdf":
+            headers = list(df.columns)
+            rows = [[str(v) for v in row] for row in df.fillna("").values.tolist()]
+            if report_type == "low_attendance":
+                pdf_title = "Low Attendance Compliance Report"
+                summary = [
+                    ("Flagged Individuals", str(len(rows))),
+                    ("Policy Threshold", "< 75%"),
+                    ("Report Type", "Compliance"),
+                ]
+            else:
+                present_n = sum(1 for r in rows if "Present" in r)
+                late_n = sum(1 for r in rows if "Late" in r)
+                pdf_title = "Attendance Activity Report"
+                summary = [
+                    ("Total Records", str(len(rows))),
+                    ("Present Entries", str(present_n)),
+                    ("Late Entries", str(late_n)),
+                ]
+            pdf_bytes = build_attendance_pdf(
+                title=pdf_title,
+                subtitle=f"Attendance Studio 2.0  |  Type: {report_type.upper()}",
+                summary_items=summary,
+                headers=headers,
+                rows=rows,
+            )
+            return pdf_bytes, "application/pdf", f"{filename_base}.pdf"
+
+        elif export_format == "csv":
             csv_str = df.to_csv(index=False)
             return csv_str.encode("utf-8"), "text/csv", f"{filename_base}.csv"
 

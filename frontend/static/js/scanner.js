@@ -37,6 +37,163 @@ const Scanner = {
         this.performScan();
       });
     }
+
+    const btnGroupScan = document.getElementById("btn-group-scan");
+    if (btnGroupScan) {
+      btnGroupScan.addEventListener("click", () => {
+        const frame = this.captureFrame();
+        if (!frame) {
+          API.showToast("Start the camera first or upload a group photo.", "warning");
+          return;
+        }
+        this.performGroupScan(frame);
+      });
+    }
+
+    const groupPhotoInput = document.getElementById("group-photo-input");
+    if (groupPhotoInput) {
+      groupPhotoInput.addEventListener("change", (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => this.performGroupScan(reader.result);
+        reader.readAsDataURL(file);
+        e.target.value = "";
+      });
+    }
+
+    const btnKiosk = document.getElementById("btn-kiosk-mode");
+    if (btnKiosk) {
+      btnKiosk.addEventListener("click", () => this.toggleKioskMode());
+    }
+
+    const btnAutoTT = document.getElementById("btn-auto-timetable");
+    if (btnAutoTT) {
+      btnAutoTT.addEventListener("click", () => this.loadCurrentTimetableClass(true));
+    }
+
+    document.addEventListener("fullscreenchange", () => {
+      if (!document.fullscreenElement) {
+        document.body.classList.remove("kiosk-active");
+        const kBtn = document.getElementById("btn-kiosk-mode");
+        if (kBtn) kBtn.textContent = "Full-Screen Kiosk";
+      }
+    });
+  },
+
+  toggleKioskMode() {
+    const active = document.body.classList.toggle("kiosk-active");
+    const btn = document.getElementById("btn-kiosk-mode");
+    if (btn) btn.textContent = active ? "Exit Kiosk Mode" : "Full-Screen Kiosk";
+    try {
+      if (active && document.documentElement.requestFullscreen) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      } else if (!active && document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    } catch {}
+  },
+
+  speak(text) {
+    const toggle = document.getElementById("toggle-voice-feedback");
+    if (toggle && !toggle.checked) return;
+    try {
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text);
+        u.rate = 1.05;
+        window.speechSynthesis.speak(u);
+      }
+    } catch {}
+  },
+
+  async loadCurrentTimetableClass(notify = false) {
+    const banner = document.getElementById("timetable-active-banner");
+    try {
+      const res = await API.request("/api/timetable/current");
+      const slot = res.current_class;
+      if (slot) {
+        const subj = document.getElementById("scanner-subject");
+        const cat = document.getElementById("scanner-category");
+        if (subj) subj.value = slot.subject;
+        if (cat && slot.category) cat.value = slot.category;
+        if (banner) {
+          banner.style.display = "block";
+          banner.textContent = `Auto-selected from timetable: ${slot.subject} (${slot.start_time}–${slot.end_time}${slot.room ? `, ${slot.room}` : ""})`;
+        }
+        if (notify) API.showToast(`Loaded scheduled class: ${slot.subject}`, "success");
+      } else {
+        if (banner) banner.style.display = "none";
+        if (notify) API.showToast("No class scheduled right now in the timetable.", "info");
+      }
+    } catch {}
+  },
+
+  async performGroupScan(imageB64) {
+    const mode = document.getElementById("scanner-mode")?.value || "check_in";
+    const subject = document.getElementById("scanner-subject")?.value || "Auto";
+    const category = document.getElementById("scanner-category")?.value || "Classroom Lecture";
+    const resultsEl = document.getElementById("group-scan-results");
+    const statusText = document.getElementById("scanner-status-text");
+
+    if (statusText) statusText.textContent = "Running Multi-Face Group Scan...";
+    try {
+      const res = await API.request("/api/attendance/scan-group", {
+        method: "POST",
+        body: JSON.stringify({ image: imageB64, mode, subject, category })
+      });
+      if (resultsEl) {
+        resultsEl.style.display = "block";
+        const faces = res.faces || [];
+        const sum = res.summary || {};
+        resultsEl.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:6px;">
+            <strong>Group Scan Summary</strong>
+            <span style="font-size:12px;color:var(--text-muted);">Total: ${sum.total_faces || 0} • Marked: ${sum.marked || 0} • Already: ${sum.already_marked || 0} • Unknown: ${sum.unknown || 0}</span>
+          </div>
+          ${faces.length ? faces.map((f) => `
+            <div class="list-row-item">
+              <span><strong>${Features.escapeHtml(f.name)}</strong> ${f.employee_code ? `<code style="color:var(--accent);font-size:11px;">${Features.escapeHtml(f.employee_code)}</code>` : ""}</span>
+              <span class="badge ${f.matched ? (f.action === "UNKNOWN" ? "badge-danger" : "badge-success") : "badge-danger"}">${Features.escapeHtml(f.matched ? (f.shift_status || f.action) : "Unknown")}</span>
+            </div>
+          `).join("") : `<div style="color:var(--text-dim);font-size:13px;">${Features.escapeHtml(res.message || "No faces detected.")}</div>`}
+        `;
+      }
+      this.drawBoundingBoxes(res.faces || [], res.image_size);
+      if (res.success) {
+        API.showToast(res.message, "success");
+        this.speak(`Group scan complete. ${res.summary?.marked || 0} marked present.`);
+      } else {
+        API.showToast(res.message || "No faces found.", "warning");
+      }
+    } catch {
+      API.showToast("Group scan failed.", "error");
+    } finally {
+      if (statusText) statusText.textContent = this.isScanning ? "Scanner Active" : "Camera Off";
+    }
+  },
+
+  drawBoundingBoxes(faces, imageSize) {
+    const canvas = document.getElementById("scanner-canvas");
+    if (!canvas || !imageSize || !imageSize.width) return;
+    canvas.width = imageSize.width;
+    canvas.height = imageSize.height;
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    faces.forEach((f) => {
+      if (!f.box) return;
+      const [top, right, bottom, left] = f.box;
+      ctx.strokeStyle = f.matched ? "#10b981" : "#ef4444";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(left, top, right - left, bottom - top);
+      ctx.fillStyle = f.matched ? "rgba(16,185,129,0.85)" : "rgba(239,68,68,0.85)";
+      const label = f.matched ? f.name : "Unknown";
+      ctx.fillRect(left, Math.max(0, top - 22), Math.max(90, label.length * 8 + 12), 22);
+      ctx.fillStyle = "#fff";
+      ctx.font = "bold 12px Inter, sans-serif";
+      ctx.fillText(label, left + 6, Math.max(15, top - 7));
+    });
+    setTimeout(() => ctx.clearRect(0, 0, canvas.width, canvas.height), 4500);
   },
 
   async flipCamera() {
@@ -235,6 +392,7 @@ const Scanner = {
         </div>
       `;
       this.playTone(880, "sine");
+      this.speak(`Marked present, ${emp.full_name}, ${res.shift_status}`);
       API.showToast(`Checked in: ${emp.full_name}`, "success");
       this.cooldown(4500);
 
@@ -258,6 +416,7 @@ const Scanner = {
         </div>
       `;
       this.playTone(700, "sine");
+      this.speak(`Checked out, ${emp.full_name}`);
       API.showToast(`Checked out: ${emp.full_name}`, "success");
       this.cooldown(4500);
 

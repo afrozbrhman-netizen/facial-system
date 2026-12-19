@@ -49,8 +49,12 @@ const API = {
         headers
       });
 
-      // Handle session expiration
-      if (res.status === 401 && !endpoint.includes("/api/auth/login")) {
+      // Handle session expiration (skip auth login / OTP / forgot-password flows)
+      if (
+        res.status === 401 &&
+        !endpoint.includes("/api/auth/login") &&
+        !endpoint.includes("/api/auth/forgot-password")
+      ) {
         this.setToken(null);
         this.setUser(null);
         window.dispatchEvent(new CustomEvent("auth:expired"));

@@ -6,10 +6,10 @@ echo   Starting Attendance Management Studio Web Server...
 echo   URL: http://localhost:5000
 echo =================================================================
 start http://localhost:5000
-python run_server.py
-if %ERRORLEVEL% NEQ 0 (
-    echo.
-    echo Trying direct Python 3.10 path...
+where python >nul 2>nul
+if %ERRORLEVEL% EQU 0 (
+    python run_server.py
+) else (
     "%LOCALAPPDATA%\Programs\Python\Python310\python.exe" run_server.py
 )
 pause

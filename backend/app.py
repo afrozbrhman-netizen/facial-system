@@ -7,6 +7,10 @@ from backend.routes.employee_routes import employee_bp
 from backend.routes.attendance_routes import attendance_bp
 from backend.routes.report_routes import report_bp
 from backend.routes.settings_routes import settings_bp
+from backend.routes.leave_routes import leave_bp
+from backend.routes.parent_alert_routes import parent_alert_bp
+from backend.services.email_service import email_service
+from backend.services.sms_service import sms_service
 
 def create_app():
     """Application factory for Enterprise Face Biometrics & Attendance Management System."""
@@ -29,6 +33,8 @@ def create_app():
     app.register_blueprint(attendance_bp)
     app.register_blueprint(report_bp)
     app.register_blueprint(settings_bp)
+    app.register_blueprint(leave_bp)
+    app.register_blueprint(parent_alert_bp)
 
     # System Health Check
     @app.route("/api/health")
@@ -37,8 +43,23 @@ def create_app():
             "status": "healthy",
             "service": "Attendance Management Studio",
             "biometrics": "128-d ResNet + EAR Liveness Engine",
-            "version": "2.0.0"
+            "database_backend": Config.DB_BACKEND,
+            "smtp_configured": email_service.get_effective_config()["configured"],
+            "sms_configured": sms_service.get_effective_config()["configured"],
+            "version": "2.2.0"
         })
+
+    # Progressive Web App (PWA) Manifest & Service Worker
+    @app.route("/manifest.json")
+    def serve_manifest():
+        return send_from_directory(frontend_dir, "manifest.json", mimetype="application/manifest+json")
+
+    @app.route("/sw.js")
+    def serve_sw():
+        resp = send_from_directory(frontend_dir, "sw.js", mimetype="application/javascript")
+        resp.headers["Service-Worker-Allowed"] = "/"
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
 
     # Serve Uploaded Profile Photos
     @app.route("/uploads/<path:filename>")

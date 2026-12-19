@@ -8,8 +8,17 @@ class Config:
     JWT_SECRET = os.environ.get("JWT_SECRET", "enterprise_attendance_studio_jwt_token_2026_m4p2")
     JWT_EXPIRATION_HOURS = int(os.environ.get("JWT_EXPIRATION_HOURS", 24))
     
-    # Database
+    # Database (SQLite default; set DATABASE_URL for PostgreSQL readiness)
     DB_PATH = os.path.join(BASE_DIR, "attendance.db")
+    DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+    if DATABASE_URL.startswith("postgres://"):
+        DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+    DB_BACKEND = "postgresql" if DATABASE_URL.startswith("postgresql://") else "sqlite"
+
+    # Production Auth Hardening
+    # Set ALLOW_DEFAULT_STUDENT_PASSWORD=false in production to disable Student@123 / <ID>@123 fallback
+    ALLOW_DEFAULT_STUDENT_PASSWORD = os.environ.get("ALLOW_DEFAULT_STUDENT_PASSWORD", "true").strip().lower() in ("1", "true", "yes")
+    LOW_ATTENDANCE_ALERT_THRESHOLD = float(os.environ.get("LOW_ATTENDANCE_ALERT_THRESHOLD", 75.0))
     
     # Biometric directories
     UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
@@ -25,5 +34,24 @@ class Config:
     FACE_MATCH_TOLERANCE = float(os.environ.get("FACE_MATCH_TOLERANCE", 0.52))  # dlib distance: lower = stricter
     LIVENESS_EAR_THRESHOLD = float(os.environ.get("LIVENESS_EAR_THRESHOLD", 0.22)) # Eye Aspect Ratio for blink
     LIVENESS_BLUR_THRESHOLD = float(os.environ.get("LIVENESS_BLUR_THRESHOLD", 60.0)) # Laplacian variance
+
+    # OTP & SMTP Email Configuration
+    OTP_EXPIRY_MINUTES = int(os.environ.get("OTP_EXPIRY_MINUTES", 5))
+    OTP_MAX_ATTEMPTS = int(os.environ.get("OTP_MAX_ATTEMPTS", 5))
+    OTP_RESEND_COOLDOWN_SECONDS = int(os.environ.get("OTP_RESEND_COOLDOWN_SECONDS", 30))
+    SMTP_HOST = os.environ.get("SMTP_HOST", "").strip()
+    SMTP_PORT = int(os.environ.get("SMTP_PORT", 587))
+    SMTP_USER = os.environ.get("SMTP_USER", "").strip()
+    SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "").strip()
+    SMTP_FROM = os.environ.get("SMTP_FROM", "").strip() or os.environ.get("SMTP_USER", "").strip()
+    SMTP_USE_TLS = os.environ.get("SMTP_USE_TLS", "true").strip().lower() in ("1", "true", "yes")
+    _smtp_configured = bool(SMTP_HOST and SMTP_USER and SMTP_PASSWORD)
+    _otp_demo_env = os.environ.get("OTP_DEMO_MODE", "").strip().lower()
+    OTP_DEMO_MODE = (_otp_demo_env in ("1", "true", "yes")) if _otp_demo_env else (not _smtp_configured)
+
+    # SMS Gateway Configuration (Twilio REST API - optional)
+    TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
+    TWILIO_AUTH_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
+    TWILIO_FROM_NUMBER = os.environ.get("TWILIO_FROM_NUMBER", "").strip()
 
 os.makedirs(Config.UPLOAD_FOLDER, exist_ok=True)

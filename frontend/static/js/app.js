@@ -134,30 +134,53 @@ const App = {
       scanner: "Biometric Camera Attendance Terminal",
       employees: "Student & Employee Directory",
       records: "Attendance Activity & History",
-      reports: "Export Center & Compliance Reports",
-      settings: "System Configuration & Shift Rules",
+      reports: "Export Center, Calendar & Compliance Reports",
+      leaves: "Leave Requests & Holiday Calendar",
+      profile: "My Profile, Self Check-In & Password",
+      settings: "System Configuration, SMTP, Geofence & Timetable",
       audit: "Security Audit Trail & Activity Logs"
     };
     const titleEl = document.getElementById("header-title-text");
     if (titleEl) titleEl.textContent = titles[tabName] || "Attendance Studio";
 
-    // Manage camera automatically: stop if leaving scanner tab
+    // Manage cameras automatically: stop if leaving scanner/profile tabs
     if (tabName !== "scanner" && Scanner.isScanning) {
       Scanner.stopCamera();
+    }
+    if (tabName !== "profile" && typeof Features !== "undefined") {
+      Features.stopSelfCheckInCamera();
     }
 
     // Refresh data when switching to specific tabs
     if (tabName === "dashboard" && typeof Dashboard !== "undefined") {
       Dashboard.loadSummary();
+    } else if (tabName === "scanner") {
+      Scanner.loadCurrentTimetableClass(false);
     } else if (tabName === "employees" && typeof Employees !== "undefined") {
       Employees.loadEmployees();
     } else if (tabName === "records" && typeof Records !== "undefined") {
       Records.loadRecords();
     } else if (tabName === "reports" && typeof Reports !== "undefined") {
       Reports.loadLowAttendance();
+      if (typeof Features !== "undefined") {
+        Features.loadReportCalendar();
+        Features.loadAbsentPreview();
+        Features.loadParentAlertLogs();
+      }
+    } else if (tabName === "leaves" && typeof Features !== "undefined") {
+      Features.loadLeaves();
+      Features.loadHolidays();
+    } else if (tabName === "profile" && typeof Features !== "undefined") {
+      Features.loadProfile();
     } else if (tabName === "settings" && typeof Settings !== "undefined") {
       Settings.loadRules();
       Settings.loadDepartments();
+      if (typeof Features !== "undefined") {
+        Features.loadSmtpSettings();
+        Features.loadSmsSettings();
+        Features.loadTimetable();
+        Features.loadSecurityStatus();
+      }
     } else if (tabName === "audit" && typeof Settings !== "undefined") {
       Settings.loadAuditLogs();
     }
@@ -169,6 +192,7 @@ const App = {
     Records.init();
     Settings.init();
     if (typeof Reports !== "undefined") Reports.init();
+    if (typeof Features !== "undefined") Features.init();
   }
 };
 

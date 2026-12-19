@@ -4,10 +4,10 @@ cd /d "%~dp0"
 echo =================================================================
 echo   Starting Attendance Studio Desktop Application (Tkinter GUI)...
 echo =================================================================
-python main.py
-if %ERRORLEVEL% NEQ 0 (
-    echo.
-    echo Trying direct Python 3.10 path...
+where python >nul 2>nul
+if %ERRORLEVEL% EQU 0 (
+    python main.py
+) else (
     "%LOCALAPPDATA%\Programs\Python\Python310\python.exe" main.py
 )
 pause

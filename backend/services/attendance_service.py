@@ -1,13 +1,72 @@
 import os
+import math
 import datetime
 import pandas as pd
 from backend.core.config import Config
 from backend.models.database import db
 from backend.services.biometric_service import biometric_service
 from backend.services.audit_service import audit_service
+from backend.services.leave_service import leave_service
 
 class AttendanceService:
-    """Enterprise Attendance Lifecycle Engine with Check-In/Check-Out, Late detection, and Analytics."""
+    """Enterprise Attendance Lifecycle Engine with Check-In/Check-Out, Multi-Face, Geofencing, and Timetable."""
+
+    @staticmethod
+    def calculate_distance_meters(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+        """Computes Haversine distance in meters between two GPS coordinates."""
+        r = 6371000.0  # Earth radius in meters
+        phi1, phi2 = math.radians(lat1), math.radians(lat2)
+        d_phi = math.radians(lat2 - lat1)
+        d_lambda = math.radians(lng2 - lng1)
+        a = math.sin(d_phi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2.0) ** 2
+        c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+        return round(r * c, 1)
+
+    @staticmethod
+    def validate_geofence(lat, lng, rule: dict = None) -> dict:
+        """Validates GPS coordinates against configured campus/office geofence."""
+        rule = rule or AttendanceService.get_active_rule()
+        if not rule.get("geofence_enabled"):
+            return {"allowed": True, "geofence_enabled": False, "distance_meters": None}
+
+        target_lat = rule.get("geofence_lat")
+        target_lng = rule.get("geofence_lng")
+        radius = float(rule.get("geofence_radius_meters") or 200)
+        if target_lat is None or target_lng is None:
+            return {"allowed": True, "geofence_enabled": True, "distance_meters": None, "note": "Geofence coordinates not set."}
+
+        if lat is None or lng is None:
+            return {
+                "allowed": False,
+                "geofence_enabled": True,
+                "message": "GPS location is required for attendance check-in. Please allow location access.",
+            }
+
+        try:
+            dist = AttendanceService.calculate_distance_meters(float(lat), float(lng), float(target_lat), float(target_lng))
+        except (TypeError, ValueError):
+            return {"allowed": False, "geofence_enabled": True, "message": "Invalid GPS coordinates provided."}
+
+        if dist > radius:
+            return {
+                "allowed": False,
+                "geofence_enabled": True,
+                "distance_meters": dist,
+                "radius_meters": radius,
+                "message": f"Outside authorized campus/office zone ({dist:.0f}m away; max allowed {radius:.0f}m).",
+            }
+        return {"allowed": True, "geofence_enabled": True, "distance_meters": dist, "radius_meters": radius}
+
+    @staticmethod
+    def resolve_session_context(subject: str, category: str) -> tuple[str, str]:
+        """Auto-fills subject/category from weekly timetable when subject is blank or 'auto'."""
+        subj = (subject or "").strip()
+        cat = (category or "").strip()
+        if not subj or subj.lower() in ("auto", "auto-select", "general shift", "general"):
+            current = leave_service.get_current_class()
+            if current:
+                return current["subject"], current["category"] or cat or "Classroom Lecture"
+        return subj or "General", cat or "Classroom Lecture"
 
     @staticmethod
     def parse_time_str(time_str: str) -> datetime.time:
@@ -94,16 +153,173 @@ class AttendanceService:
             }
 
         # 4. Mark or update attendance
+        resolved_subject, resolved_category = self.resolve_session_context(subject, category)
         attendance_res = self.record_attendance_for_employee(
             employee_info=matched_emp,
             mode=mode,
             confidence=confidence,
-            subject=subject,
-            category=category
+            subject=resolved_subject,
+            category=resolved_category
         )
         attendance_res["liveness"] = liveness
         attendance_res["bounding_box"] = face_box
+        attendance_res["subject"] = resolved_subject
+        attendance_res["category"] = resolved_category
         return attendance_res
+
+    def process_group_scan(self, image_b64: str, mode: str = "check_in", subject: str = "General", category: str = "Classroom Lecture") -> dict:
+        """Multi-face classroom scanner: detects & marks every enrolled face in one image."""
+        try:
+            img_bgr = biometric_service.decode_base64_image(image_b64)
+            import cv2
+            img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+        except Exception as e:
+            return {"success": False, "message": f"Invalid image format: {str(e)}"}
+
+        h, w = img_bgr.shape[:2]
+        matches = biometric_service.match_all_faces(img_rgb)
+        if not matches:
+            return {
+                "success": False,
+                "status": "no_face",
+                "message": "No faces detected in the image. Try better lighting or a closer shot.",
+                "faces": [],
+                "summary": {"total_faces": 0, "matched": 0, "marked": 0, "already_marked": 0, "unknown": 0},
+                "image_size": {"width": w, "height": h},
+            }
+
+        resolved_subject, resolved_category = self.resolve_session_context(subject, category)
+        face_results = []
+        matched_cnt = 0
+        marked_cnt = 0
+        already_cnt = 0
+        unknown_cnt = 0
+
+        for m in matches:
+            if not m["matched"]:
+                unknown_cnt += 1
+                face_results.append({
+                    "box": m["box"],
+                    "matched": False,
+                    "name": "Unknown",
+                    "employee_code": None,
+                    "confidence": 0.0,
+                    "status": "unknown_person",
+                    "action": "UNKNOWN",
+                    "message": "Face not enrolled",
+                })
+                continue
+
+            matched_cnt += 1
+            emp = m["employee"]
+            att_res = self.record_attendance_for_employee(
+                employee_info=emp,
+                mode=mode,
+                confidence=m["confidence"],
+                subject=resolved_subject,
+                category=resolved_category,
+            )
+            action = att_res.get("action", "")
+            if action in ("CHECK_IN", "CHECK_OUT"):
+                marked_cnt += 1
+            elif action in ("ALREADY_CHECKED_IN", "COMPLETED"):
+                already_cnt += 1
+
+            face_results.append({
+                "box": m["box"],
+                "matched": True,
+                "name": emp["full_name"],
+                "employee_code": emp["employee_code"],
+                "department_name": emp.get("department_name"),
+                "confidence": m["confidence"],
+                "status": att_res.get("status"),
+                "action": action,
+                "shift_status": att_res.get("shift_status"),
+                "message": att_res.get("message"),
+            })
+
+        return {
+            "success": True,
+            "status": "group_scan_complete",
+            "message": f"Detected {len(matches)} face(s): {marked_cnt} newly marked, {already_cnt} already recorded, {unknown_cnt} unknown.",
+            "faces": face_results,
+            "subject": resolved_subject,
+            "category": resolved_category,
+            "image_size": {"width": w, "height": h},
+            "summary": {
+                "total_faces": len(matches),
+                "matched": matched_cnt,
+                "marked": marked_cnt,
+                "already_marked": already_cnt,
+                "unknown": unknown_cnt,
+            },
+        }
+
+    def process_self_check_in(self, user: dict, image_b64: str, lat=None, lng=None, mode: str = "auto", subject: str = "General", category: str = "Mobile Self Check-In") -> dict:
+        """Mobile self check-in combining GPS geofencing + liveness + 1:1 face verification."""
+        emp_id = user.get("employee_id")
+        if not emp_id:
+            return {"success": False, "message": "No employee/student profile is linked to this account."}
+
+        # 1. GPS Geofence check (if enabled by Admin)
+        rule = self.get_active_rule()
+        geo = self.validate_geofence(lat, lng, rule=rule)
+        if not geo.get("allowed"):
+            return {"success": False, "status": "outside_geofence", "geofence": geo, "message": geo.get("message")}
+
+        # 2. Decode image & check liveness
+        try:
+            img_bgr = biometric_service.decode_base64_image(image_b64)
+            import cv2
+            img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+        except Exception as e:
+            return {"success": False, "status": "error", "message": f"Invalid image format: {str(e)}"}
+
+        liveness = biometric_service.evaluate_liveness(img_rgb)
+        if not liveness["face_detected"]:
+            return {"success": False, "status": "no_face", "liveness": liveness, "message": "No face detected. Position your face clearly in the camera."}
+        if not liveness["is_sharp"]:
+            return {"success": False, "status": "spoof_warning", "liveness": liveness, "message": f"Anti-Spoof Alert: Image too blurry (Score: {liveness['blur_score']})."}
+
+        embedding, face_box = biometric_service.extract_face_embedding(img_rgb)
+        if embedding is None:
+            return {"success": False, "status": "no_face", "message": "Could not extract facial biometrics. Ensure good lighting."}
+
+        # 3. 1:1 verification against logged-in employee's face embeddings
+        matched, confidence, distance = biometric_service.verify_employee_face(emp_id, embedding)
+        if not matched:
+            return {
+                "success": False,
+                "status": "face_mismatch",
+                "distance": distance,
+                "message": "Face verification failed: captured face does not match your enrolled profile.",
+            }
+
+        with db.get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT e.id as employee_id, e.employee_code, e.full_name, e.department_id,
+                       e.designation_class, e.profile_photo_path, d.name as department_name
+                FROM employees e
+                LEFT JOIN departments d ON e.department_id = d.id
+                WHERE e.id = ?
+            """, (emp_id,))
+            emp_row = cur.fetchone()
+        if not emp_row:
+            return {"success": False, "message": "Employee profile not found."}
+
+        resolved_subject, resolved_category = self.resolve_session_context(subject, category)
+        res = self.record_attendance_for_employee(
+            employee_info=dict(emp_row),
+            mode=mode,
+            confidence=confidence,
+            subject=resolved_subject,
+            category=resolved_category,
+        )
+        res["geofence"] = geo
+        res["liveness"] = liveness
+        res["bounding_box"] = face_box
+        return res
 
     def record_attendance_for_employee(self, employee_info: dict, mode: str = "auto", confidence: float = 1.0, 
                                        subject: str = "General", category: str = "Classroom Lecture") -> dict:
@@ -299,10 +515,11 @@ class AttendanceService:
 
         with db.get_connection() as conn:
             cur = conn.cursor()
-            # Fetch employee name
-            cur.execute("SELECT full_name FROM employees WHERE employee_code = ? LIMIT 1", (student_id,))
+            # Fetch employee details (including parent contact for Absent alert)
+            cur.execute("SELECT * FROM employees WHERE employee_code = ? LIMIT 1", (student_id,))
             emp = cur.fetchone()
             emp_name = emp["full_name"] if emp else f"ID {student_id}"
+            emp_dict = dict(emp) if emp else None
 
             # Check if record exists for this date
             cur.execute("SELECT id FROM attendance WHERE student_id = ? AND date = ? LIMIT 1", (student_id, date_str))
@@ -338,7 +555,27 @@ class AttendanceService:
             details=f"Manually set {emp_name} ({student_id}) to {status} for {date_str}"
         )
 
-        return {"success": True, "message": f"Attendance for {emp_name} set to {status}.", "attendance_id": rec_id}
+        resp = {"success": True, "message": f"Attendance for {emp_name} set to {status}.", "attendance_id": rec_id}
+
+        # Automatically notify parent/guardian whenever a student is marked Absent
+        if status == "Absent" and emp_dict:
+            from backend.services.parent_alert_service import parent_alert_service
+            alert_res = parent_alert_service.send_absent_alert_for_employee(
+                emp_dict,
+                alert_date=date_str,
+                subject=subject,
+                actor=actor,
+                force=False,
+            )
+            resp["parent_alert"] = alert_res
+            if alert_res.get("status") == "sent":
+                resp["message"] += " Parent notified!"
+            elif alert_res.get("status") == "demo":
+                resp["message"] += " Parent alert queued (demo mode)."
+            elif alert_res.get("status") == "no_contact":
+                resp["message"] += " (No parent phone/email on file — add one in Staff & Students.)"
+
+        return resp
 
     @staticmethod
     def get_attendance_history(date_from: str = None, date_to: str = None, department_id: int = None,

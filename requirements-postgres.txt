@@ -1,0 +1,2 @@
+# Optional PostgreSQL driver for cloud persistence (Render Postgres / Supabase)
+psycopg2-binary>=2.9.9

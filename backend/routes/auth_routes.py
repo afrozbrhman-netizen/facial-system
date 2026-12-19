@@ -8,12 +8,83 @@ auth_bp = Blueprint("auth_bp", __name__, url_prefix="/api/auth")
 @auth_bp.route("/login", methods=["POST"])
 def login():
     data = request.get_json() or {}
-    username = data.get("username", "")
+    username = data.get("username") or data.get("identifier") or ""
     password = data.get("password", "")
+    role = data.get("role") or None
+    require_otp = bool(data.get("require_otp", False))
+    channel = data.get("channel") or "auto"
     ip_addr = request.remote_addr
 
-    result = auth_service.authenticate(username, password, ip_address=ip_addr)
+    result = auth_service.authenticate(
+        username,
+        password,
+        ip_address=ip_addr,
+        role=role,
+        require_otp=require_otp,
+        channel=channel
+    )
     status_code = 200 if result.get("success") else 401
+    return jsonify(result), status_code
+
+@auth_bp.route("/login/verify-otp", methods=["POST"])
+def verify_login_otp():
+    data = request.get_json() or {}
+    challenge_id = data.get("challenge_id", "")
+    otp = data.get("otp", "")
+    result = auth_service.verify_login_otp(challenge_id, otp, ip_address=request.remote_addr)
+    status_code = 200 if result.get("success") else 401
+    return jsonify(result), status_code
+
+@auth_bp.route("/login/resend-otp", methods=["POST"])
+def resend_login_otp():
+    data = request.get_json() or {}
+    challenge_id = data.get("challenge_id", "")
+    channel = data.get("channel") or None
+    result = auth_service.resend_login_otp(challenge_id, ip_address=request.remote_addr, channel=channel)
+    status_code = 200 if result.get("success") else (429 if result.get("retry_after") else 400)
+    return jsonify(result), status_code
+
+@auth_bp.route("/forgot-password/request-otp", methods=["POST"])
+def forgot_password_request_otp():
+    data = request.get_json() or {}
+    identifier = data.get("identifier") or data.get("username") or data.get("email") or data.get("phone") or ""
+    role = data.get("role") or None
+    channel = data.get("channel") or "auto"
+    result = auth_service.request_password_reset_otp(identifier, role=role, ip_address=request.remote_addr, channel=channel)
+    status_code = 200 if result.get("success") else 400
+    return jsonify(result), status_code
+
+@auth_bp.route("/forgot-password/resend-otp", methods=["POST"])
+def forgot_password_resend_otp():
+    data = request.get_json() or {}
+    challenge_id = data.get("challenge_id", "")
+    channel = data.get("channel") or None
+    result = auth_service.resend_password_reset_otp(challenge_id, ip_address=request.remote_addr, channel=channel)
+    status_code = 200 if result.get("success") else (429 if result.get("retry_after") else 400)
+    return jsonify(result), status_code
+
+@auth_bp.route("/forgot-password/verify-otp", methods=["POST"])
+def forgot_password_verify_otp():
+    data = request.get_json() or {}
+    challenge_id = data.get("challenge_id", "")
+    otp = data.get("otp", "")
+    result = auth_service.verify_password_reset_otp(challenge_id, otp, ip_address=request.remote_addr)
+    status_code = 200 if result.get("success") else 400
+    return jsonify(result), status_code
+
+@auth_bp.route("/forgot-password/reset", methods=["POST"])
+def forgot_password_reset():
+    data = request.get_json() or {}
+    reset_token = data.get("reset_token", "")
+    new_password = data.get("new_password", "")
+    confirm_password = data.get("confirm_password")
+    result = auth_service.reset_password_with_token(
+        reset_token,
+        new_password,
+        confirm_password=confirm_password,
+        ip_address=request.remote_addr
+    )
+    status_code = 200 if result.get("success") else 400
     return jsonify(result), status_code
 
 @auth_bp.route("/me", methods=["GET"])
@@ -25,6 +96,18 @@ def get_me():
     # Do not expose password hash
     user.pop("password_hash", None)
     return jsonify({"success": True, "user": user})
+
+@auth_bp.route("/me/contact", methods=["PUT"])
+@login_required
+def update_my_contact():
+    data = request.get_json() or {}
+    result = auth_service.update_user_contact(
+        g.current_user["id"],
+        email=data.get("email"),
+        phone=data.get("phone"),
+    )
+    status_code = 200 if result.get("success") else 400
+    return jsonify(result), status_code
 
 @auth_bp.route("/change-password", methods=["POST"])
 @login_required
@@ -51,6 +134,7 @@ def create_user():
     data = request.get_json() or {}
     username = data.get("username")
     email = data.get("email")
+    phone = data.get("phone")
     password = data.get("password")
     role = data.get("role")
     employee_id = data.get("employee_id")
@@ -58,6 +142,7 @@ def create_user():
     result = auth_service.create_user(
         username=username,
         email=email,
+        phone=phone,
         password=password,
         role=role,
         employee_id=employee_id,

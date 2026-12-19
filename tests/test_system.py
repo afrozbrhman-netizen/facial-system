@@ -165,5 +165,471 @@ class TestAttendanceSystem(unittest.TestCase):
         self.assertGreater(len(csv_bytes), 10)
         self.assertTrue(fname_csv.endswith(".csv"))
 
+    def test_08_otp_login_and_forgot_password(self):
+        """Test 2-step OTP login and 3-step forgot password OTP flows for Admin, Teacher, and Student."""
+        from backend.models.database import db
+        from backend.services.auth_service import auth_service
+
+        suffix = np.random.randint(10000, 99999)
+        temp_accounts = [
+            (f"test_otp_admin_{suffix}", f"otp_admin_{suffix}@test.local", "InitAdmin@123", "admin"),
+            (f"test_otp_teach_{suffix}", f"otp_teach_{suffix}@test.local", "InitTeach@123", "teacher_hr"),
+            (f"test_otp_stud_{suffix}", f"otp_stud_{suffix}@test.local", "InitStud@123", "student_employee"),
+        ]
+        created_ids = []
+
+        try:
+            for uname, email, pwd, role in temp_accounts:
+                res_u = auth_service.create_user(uname, email, pwd, role, actor_username="test_suite")
+                self.assertTrue(res_u["success"], res_u)
+                created_ids.append(res_u["user_id"])
+
+                # 1. Wrong role should be rejected on login
+                wrong_role = "student_employee" if role != "student_employee" else "admin"
+                res_bad_role = self.client.post("/api/auth/login", json={
+                    "username": uname, "password": pwd, "role": wrong_role, "require_otp": True
+                })
+                self.assertEqual(res_bad_role.status_code, 401)
+
+                # 2. Request login OTP
+                res_otp = self.client.post("/api/auth/login", json={
+                    "username": uname, "password": pwd, "role": role, "require_otp": True
+                })
+                self.assertEqual(res_otp.status_code, 200)
+                otp_data = res_otp.get_json()
+                self.assertTrue(otp_data["otp_required"])
+                self.assertIn("demo_otp", otp_data)
+                cid = otp_data["challenge_id"]
+                demo_otp = otp_data["demo_otp"]
+
+                # 3. Resend cooldown enforced
+                res_cd = self.client.post("/api/auth/login/resend-otp", json={"challenge_id": cid})
+                self.assertEqual(res_cd.status_code, 429)
+
+                # 4. Purpose separation: login challenge must fail on forgot-password verify
+                res_cross = self.client.post("/api/auth/forgot-password/verify-otp", json={
+                    "challenge_id": cid, "otp": demo_otp
+                })
+                self.assertEqual(res_cross.status_code, 400)
+
+                # 5. Wrong OTP rejected
+                res_wrong = self.client.post("/api/auth/login/verify-otp", json={
+                    "challenge_id": cid, "otp": "000000" if demo_otp != "000000" else "111111"
+                })
+                self.assertEqual(res_wrong.status_code, 401)
+
+                # 6. Correct OTP succeeds & returns usable access token
+                res_verify = self.client.post("/api/auth/login/verify-otp", json={
+                    "challenge_id": cid, "otp": demo_otp
+                })
+                self.assertEqual(res_verify.status_code, 200)
+                login_token = res_verify.get_json()["token"]
+                res_me = self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {login_token}"})
+                self.assertEqual(res_me.status_code, 200)
+
+                # 7. Single-use: reusing login OTP fails
+                res_reuse = self.client.post("/api/auth/login/verify-otp", json={
+                    "challenge_id": cid, "otp": demo_otp
+                })
+                self.assertEqual(res_reuse.status_code, 401)
+
+                # 8. Forgot Password Step 1: Request OTP
+                res_fp = self.client.post("/api/auth/forgot-password/request-otp", json={
+                    "identifier": uname, "role": role
+                })
+                self.assertEqual(res_fp.status_code, 200)
+                fp_data = res_fp.get_json()
+                fp_cid = fp_data["challenge_id"]
+                fp_otp = fp_data["demo_otp"]
+
+                # 9. Forgot Password Step 2: Verify OTP
+                res_fp_v = self.client.post("/api/auth/forgot-password/verify-otp", json={
+                    "challenge_id": fp_cid, "otp": fp_otp
+                })
+                self.assertEqual(res_fp_v.status_code, 200)
+                reset_token = res_fp_v.get_json()["reset_token"]
+
+                # 10. Reset token MUST NOT work as a Bearer access token
+                res_bad_bearer = self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {reset_token}"})
+                self.assertEqual(res_bad_bearer.status_code, 401)
+
+                # 11. Forgot Password Step 3: Reset Password
+                new_pwd = f"ResetPass@{suffix}"
+                res_reset = self.client.post("/api/auth/forgot-password/reset", json={
+                    "reset_token": reset_token,
+                    "new_password": new_pwd,
+                    "confirm_password": new_pwd
+                })
+                self.assertEqual(res_reset.status_code, 200)
+
+                # 12. Reset token cannot be reused
+                res_reset_reuse = self.client.post("/api/auth/forgot-password/reset", json={
+                    "reset_token": reset_token,
+                    "new_password": "AnotherPassword@1",
+                    "confirm_password": "AnotherPassword@1"
+                })
+                self.assertEqual(res_reset_reuse.status_code, 400)
+
+                # 13. Login works with new password & fails with old password
+                res_old = self.client.post("/api/auth/login", json={"username": uname, "password": pwd})
+                self.assertEqual(res_old.status_code, 401)
+                res_new = self.client.post("/api/auth/login", json={"username": uname, "password": new_pwd})
+                self.assertEqual(res_new.status_code, 200)
+
+            # 14. Max attempts lockout check
+            u0, _, _, r0 = temp_accounts[0]
+            res_lock_req = self.client.post("/api/auth/forgot-password/request-otp", json={"identifier": u0, "role": r0})
+            lock_cid = res_lock_req.get_json()["challenge_id"]
+            lock_otp = res_lock_req.get_json()["demo_otp"]
+            wrong_code = "000000" if lock_otp != "000000" else "111111"
+            for _ in range(5):
+                r_attempt = self.client.post("/api/auth/forgot-password/verify-otp", json={
+                    "challenge_id": lock_cid, "otp": wrong_code
+                })
+                self.assertEqual(r_attempt.status_code, 400)
+            r_after_lock = self.client.post("/api/auth/forgot-password/verify-otp", json={
+                "challenge_id": lock_cid, "otp": lock_otp
+            })
+            self.assertEqual(r_after_lock.status_code, 400)
+        finally:
+            if created_ids:
+                with db.get_connection() as conn:
+                    cur = conn.cursor()
+                    placeholders = ",".join("?" for _ in created_ids)
+                    cur.execute(f"DELETE FROM otp_challenges WHERE user_id IN ({placeholders})", created_ids)
+                    cur.execute(f"DELETE FROM users WHERE id IN ({placeholders})", created_ids)
+                    cur.execute(f"DELETE FROM audit_logs WHERE user_id IN ({placeholders})", created_ids)
+                    conn.commit()
+
+    def test_09_all_new_features_end_to_end(self):
+        """Test Leaves, Holidays, Timetable, Geofencing, SMTP, Calendar, PDF, Group Scan, Alerts, and PWA."""
+        import datetime
+        from backend.models.database import db
+        from backend.services.attendance_service import attendance_service
+
+        # Admin & Student tokens
+        admin_token = self.client.post("/api/auth/login", json={"username": "admin", "password": "Admin@123"}).get_json()["token"]
+        stu_token = self.client.post("/api/auth/login", json={"username": "EMP001", "password": "Student@123"}).get_json()["token"]
+        adm_h = {"Authorization": f"Bearer {admin_token}"}
+        stu_h = {"Authorization": f"Bearer {stu_token}"}
+
+        created_leave_ids = []
+        created_holiday_ids = []
+        created_tt_ids = []
+
+        try:
+            # 1. Health check includes DB backend & SMTP status
+            h = self.client.get("/api/health").get_json()
+            self.assertEqual(h["status"], "healthy")
+            self.assertIn("database_backend", h)
+            self.assertIn("smtp_configured", h)
+
+            # 2. PWA files served with correct MIME types
+            self.assertEqual(self.client.get("/manifest.json").status_code, 200)
+            sw_res = self.client.get("/sw.js")
+            self.assertEqual(sw_res.status_code, 200)
+            self.assertEqual(sw_res.headers.get("Service-Worker-Allowed"), "/")
+            self.assertEqual(self.client.get("/static/icons/icon-192.png").status_code, 200)
+
+            # 3. Leave Management: student applies, admin approves
+            r_lv = self.client.post("/api/leaves", headers=stu_h, json={
+                "start_date": "2026-12-20",
+                "end_date": "2026-12-21",
+                "leave_type": "Medical",
+                "reason": "Automated test leave"
+            })
+            self.assertEqual(r_lv.status_code, 201, r_lv.get_json())
+            leave_id = r_lv.get_json()["leave_id"]
+            created_leave_ids.append(leave_id)
+
+            r_rev = self.client.put(f"/api/leaves/{leave_id}/review", headers=adm_h, json={"decision": "Approved"})
+            self.assertEqual(r_rev.status_code, 200)
+
+            # Student cannot approve leaves
+            r_forb = self.client.put(f"/api/leaves/{leave_id}/review", headers=stu_h, json={"decision": "Rejected"})
+            self.assertEqual(r_forb.status_code, 403)
+
+            # 4. Holiday Calendar: admin adds & lists
+            r_hol = self.client.post("/api/holidays", headers=adm_h, json={
+                "holiday_date": "2026-12-25",
+                "name": "Test Winter Holiday"
+            })
+            self.assertEqual(r_hol.status_code, 201, r_hol.get_json())
+            hol_id = r_hol.get_json()["holiday_id"]
+            created_holiday_ids.append(hol_id)
+            self.assertEqual(self.client.get("/api/holidays", headers=stu_h).status_code, 200)
+
+            # 5. Timetable: add slot matching current time and check /current
+            now = datetime.datetime.now()
+            start_t = (now - datetime.timedelta(minutes=5)).strftime("%H:%M")
+            end_t = (now + datetime.timedelta(minutes=25)).strftime("%H:%M")
+            if end_t > start_t:
+                r_tt = self.client.post("/api/timetable", headers=adm_h, json={
+                    "day_of_week": now.weekday(),
+                    "start_time": start_t,
+                    "end_time": end_t,
+                    "subject": "UnitTest Algorithms",
+                    "category": "Lab Session",
+                    "room": "Lab 1"
+                })
+                self.assertEqual(r_tt.status_code, 201)
+                created_tt_ids.append(r_tt.get_json()["slot_id"])
+                r_cur = self.client.get("/api/timetable/current", headers=adm_h).get_json()
+                self.assertIsNotNone(r_cur["current_class"])
+                self.assertEqual(r_cur["current_class"]["subject"], "UnitTest Algorithms")
+
+            # 6. Geofence Haversine math & validation
+            rule = {"geofence_enabled": 1, "geofence_lat": 12.9716, "geofence_lng": 77.5946, "geofence_radius_meters": 200}
+            self.assertTrue(attendance_service.validate_geofence(12.9717, 77.5947, rule=rule)["allowed"])
+            self.assertFalse(attendance_service.validate_geofence(13.0500, 77.6500, rule=rule)["allowed"])
+            self.assertFalse(attendance_service.validate_geofence(None, None, rule=rule)["allowed"])
+
+            # 7. SMTP & Security status endpoints (never expose password)
+            r_smtp = self.client.get("/api/settings/smtp", headers=adm_h)
+            self.assertEqual(r_smtp.status_code, 200)
+            self.assertNotIn("smtp_password", r_smtp.get_json()["smtp"])
+            r_sec = self.client.get("/api/settings/security-status", headers=adm_h)
+            self.assertEqual(r_sec.status_code, 200)
+            self.assertIn("allow_default_student_password", r_sec.get_json()["security"])
+
+            # 8. Calendar Heatmap shows Holiday & Approved Leave
+            r_cal = self.client.get("/api/reports/calendar?month=2026-12", headers=stu_h)
+            self.assertEqual(r_cal.status_code, 200)
+            cal = r_cal.get_json()["calendar"]
+            day_map = {d["date"]: d["status"] for d in cal["days"]}
+            self.assertEqual(day_map.get("2026-12-25"), "holiday")
+            self.assertEqual(day_map.get("2026-12-20"), "leave")
+
+            # 9. Valid PDF exports (admin + student personal PDF)
+            r_pdf = self.client.get("/api/reports/export?format=pdf&type=daily", headers=adm_h)
+            self.assertEqual(r_pdf.status_code, 200)
+            self.assertTrue(r_pdf.data.startswith(b"%PDF-1.4"))
+            r_mypdf = self.client.get("/api/reports/my-pdf?month=2026-12", headers=stu_h)
+            self.assertEqual(r_mypdf.status_code, 200)
+            self.assertTrue(r_mypdf.data.startswith(b"%PDF-1.4"))
+
+            # 10. Multi-face group scan handles blank image cleanly
+            import base64
+            blank = np.full((240, 320, 3), 200, dtype=np.uint8)
+            _, enc = cv2.imencode(".jpg", blank)
+            b64 = base64.b64encode(enc.tobytes()).decode("utf-8")
+            r_grp = self.client.post("/api/attendance/scan-group", headers=adm_h, json={"image": b64})
+            self.assertEqual(r_grp.status_code, 200)
+            self.assertEqual(r_grp.get_json()["summary"]["total_faces"], 0)
+
+            # 11. Low-attendance alerts endpoint works
+            r_al = self.client.post("/api/reports/send-low-attendance-alerts", headers=adm_h, json={"threshold": 75})
+            self.assertEqual(r_al.status_code, 200)
+            self.assertTrue(r_al.get_json()["success"])
+        finally:
+            with db.get_connection() as conn:
+                cur = conn.cursor()
+                for lid in created_leave_ids:
+                    cur.execute("DELETE FROM leaves WHERE id = ?", (lid,))
+                for hid in created_holiday_ids:
+                    cur.execute("DELETE FROM holidays WHERE id = ?", (hid,))
+                for tid in created_tt_ids:
+                    cur.execute("DELETE FROM timetable WHERE id = ?", (tid,))
+                cur.execute("DELETE FROM notifications WHERE message LIKE '%UnitTest%' OR title LIKE '%Test Winter Holiday%' OR message LIKE '%Automated test leave%' OR title = 'Low Attendance Warning'")
+                conn.commit()
+
+    def test_10_email_and_phone_auth_and_sms_otp(self):
+        """Test login & forgot-password OTP authentication using email and phone number (with SMS channel)."""
+        from backend.models.database import db
+        from backend.services.auth_service import auth_service
+
+        suffix = np.random.randint(10000, 99999)
+        uname = f"test_ep_{suffix}"
+        email = f"ep_{suffix}@example.com"
+        phone_stored = f"+9198765{suffix}"
+        phone_local = f"98765{suffix}"
+        pwd = f"EmailPhone@{suffix}"
+        uid = None
+
+        try:
+            res_u = auth_service.create_user(uname, email, pwd, "teacher_hr", actor_username="test_suite", phone=phone_stored)
+            self.assertTrue(res_u["success"], res_u)
+            uid = res_u["user_id"]
+
+            # 1. Login with Email + Email OTP
+            r_em = self.client.post("/api/auth/login", json={
+                "username": email.upper(),
+                "password": pwd,
+                "require_otp": True,
+                "channel": "email",
+            })
+            self.assertEqual(r_em.status_code, 200, r_em.get_json())
+            em_data = r_em.get_json()
+            self.assertEqual(em_data["channel"], "email")
+            self.assertTrue(em_data["available_channels"]["email"])
+            self.assertTrue(em_data["available_channels"]["sms"])
+            r_em_v = self.client.post("/api/auth/login/verify-otp", json={
+                "challenge_id": em_data["challenge_id"],
+                "otp": em_data["demo_otp"],
+            })
+            self.assertEqual(r_em_v.status_code, 200)
+            token = r_em_v.get_json()["token"]
+
+            # 2. Login with local 10-digit Phone Number (no +91) + SMS OTP
+            r_ph = self.client.post("/api/auth/login", json={
+                "username": phone_local,
+                "password": pwd,
+                "require_otp": True,
+                "channel": "sms",
+            })
+            self.assertEqual(r_ph.status_code, 200, r_ph.get_json())
+            ph_data = r_ph.get_json()
+            self.assertEqual(ph_data["channel"], "sms")
+            self.assertIn("****", ph_data["masked_phone"])
+            r_ph_v = self.client.post("/api/auth/login/verify-otp", json={
+                "challenge_id": ph_data["challenge_id"],
+                "otp": ph_data["demo_otp"],
+            })
+            self.assertEqual(r_ph_v.status_code, 200)
+
+            # 3. Forgot password using formatted phone number (+91 98765-xxxxx) & SMS OTP
+            formatted_phone = f"+91 98765-{suffix}"
+            r_fp = self.client.post("/api/auth/forgot-password/request-otp", json={
+                "identifier": formatted_phone,
+                "channel": "sms",
+            })
+            self.assertEqual(r_fp.status_code, 200, r_fp.get_json())
+            self.assertEqual(r_fp.get_json()["channel"], "sms")
+
+            # 4. Update own email & phone via /api/auth/me/contact
+            new_phone = f"+9191234{suffix}"
+            r_upd = self.client.put("/api/auth/me/contact", headers={"Authorization": f"Bearer {token}"}, json={
+                "email": f"new_{email}",
+                "phone": new_phone,
+            })
+            self.assertEqual(r_upd.status_code, 200, r_upd.get_json())
+            me = self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).get_json()["user"]
+            self.assertEqual(me["email"], f"new_{email}")
+            self.assertEqual(me["phone"], new_phone)
+
+            # 5. Admin SMS settings endpoint never leaks auth_token
+            adm_token = self.client.post("/api/auth/login", json={"username": "admin", "password": "Admin@123"}).get_json()["token"]
+            r_sms = self.client.get("/api/settings/sms", headers={"Authorization": f"Bearer {adm_token}"})
+            self.assertEqual(r_sms.status_code, 200)
+            self.assertNotIn("auth_token", r_sms.get_json()["sms"])
+
+            # 6. Health check reports sms_configured
+            self.assertIn("sms_configured", self.client.get("/api/health").get_json())
+        finally:
+            if uid:
+                with db.get_connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute("DELETE FROM otp_challenges WHERE user_id = ?", (uid,))
+                    cur.execute("DELETE FROM audit_logs WHERE user_id = ?", (uid,))
+                    cur.execute("DELETE FROM users WHERE id = ?", (uid,))
+                    conn.commit()
+
+    def test_11_parent_absent_alerts_and_contacts(self):
+        """Test saving parent contacts, auto-alert on Absent mark, leave/holiday exclusion, dedup & RBAC."""
+        from backend.models.database import db
+
+        adm_token = self.client.post("/api/auth/login", json={"username": "admin", "password": "Admin@123"}).get_json()["token"]
+        stu_token = self.client.post("/api/auth/login", json={"username": "EMP001", "password": "Student@123"}).get_json()["token"]
+        adm_h = {"Authorization": f"Bearer {adm_token}"}
+        stu_h = {"Authorization": f"Bearer {stu_token}"}
+
+        suffix = np.random.randint(10000, 99999)
+        code = f"TEST_PA_{suffix}"
+        parent_phone = f"+9199887{suffix}"
+        parent_email = f"parent_{suffix}@example.com"
+        emp_id = None
+        leave_id = None
+        hol_id = None
+
+        try:
+            # 1. Create student with parent contact details
+            r_c = self.client.post("/api/employees", headers=adm_h, json={
+                "employee_code": code,
+                "full_name": "Parent Alert Test Student",
+                "email": f"stu_{suffix}@example.com",
+                "parent_name": "Mr. Test Guardian",
+                "parent_phone": parent_phone,
+                "parent_email": parent_email,
+            })
+            self.assertEqual(r_c.status_code, 201, r_c.get_json())
+            emp_id = r_c.get_json()["employee_id"]
+
+            # 2. Update parent contact & verify returned
+            r_u = self.client.put(f"/api/employees/{emp_id}", headers=adm_h, json={
+                "parent_name": "Mrs. Updated Guardian",
+                "parent_phone": parent_phone,
+                "parent_email": parent_email,
+            })
+            self.assertEqual(r_u.status_code, 200)
+            emp_get = self.client.get(f"/api/employees/{emp_id}", headers=adm_h).get_json()["employee"]
+            self.assertEqual(emp_get["parent_name"], "Mrs. Updated Guardian")
+            self.assertEqual(emp_get["parent_phone"], parent_phone)
+
+            # 3. Marking Absent manually auto-triggers parent alert
+            r_mark = self.client.post("/api/attendance/manual-mark", headers=adm_h, json={
+                "student_id": code,
+                "status": "Absent",
+                "date": "19-12-2026",
+                "subject": "Math"
+            })
+            self.assertEqual(r_mark.status_code, 200)
+            pa = r_mark.get_json().get("parent_alert")
+            self.assertIsNotNone(pa)
+            self.assertIn(pa["status"], ("demo", "sent"))
+            self.assertIn("Mrs. Updated Guardian", pa["message"])
+            self.assertIn("ABSENT", pa["message"])
+
+            # 4. Duplicate prevention on bulk send for same date
+            r_bulk = self.client.post("/api/parent-alerts/send-absent", headers=adm_h, json={"date": "2026-12-19"})
+            self.assertEqual(r_bulk.status_code, 200)
+            self.assertGreaterEqual(r_bulk.get_json()["skipped_count"], 1)
+
+            # 5. Logs endpoint records the alert
+            r_logs = self.client.get("/api/parent-alerts/logs?date=2026-12-19", headers=adm_h)
+            self.assertEqual(r_logs.status_code, 200)
+            self.assertTrue(any(l["student_code"] == code for l in r_logs.get_json()["logs"]))
+
+            # 6. Approved leave excludes student from absent preview
+            r_lv = self.client.post("/api/leaves", headers=adm_h, json={
+                "employee_id": emp_id,
+                "start_date": "2026-12-22",
+                "end_date": "2026-12-22",
+                "leave_type": "Medical",
+                "reason": "Test exclusion",
+            })
+            leave_id = r_lv.get_json()["leave_id"]
+            self.client.put(f"/api/leaves/{leave_id}/review", headers=adm_h, json={"decision": "Approved"})
+            prev_lv = self.client.get("/api/parent-alerts/absent?date=2026-12-22", headers=adm_h).get_json()
+            self.assertFalse(any(s["employee_code"] == code for s in prev_lv["absent_students"]))
+
+            # 7. Holiday skips all absent alerts
+            r_hol = self.client.post("/api/holidays", headers=adm_h, json={
+                "holiday_date": "2026-12-26",
+                "name": "Test Parent Alert Holiday",
+            })
+            hol_id = r_hol.get_json()["holiday_id"]
+            prev_hol = self.client.get("/api/parent-alerts/absent?date=2026-12-26", headers=adm_h).get_json()
+            self.assertTrue(prev_hol["is_holiday"])
+            self.assertEqual(prev_hol["total_absent"], 0)
+
+            # 8. RBAC: student cannot access parent alerts API
+            self.assertEqual(self.client.get("/api/parent-alerts/absent", headers=stu_h).status_code, 403)
+            self.assertEqual(self.client.post("/api/parent-alerts/send-absent", headers=stu_h, json={}).status_code, 403)
+        finally:
+            with db.get_connection() as conn:
+                cur = conn.cursor()
+                if leave_id:
+                    cur.execute("DELETE FROM leaves WHERE id = ?", (leave_id,))
+                if hol_id:
+                    cur.execute("DELETE FROM holidays WHERE id = ?", (hol_id,))
+                if emp_id:
+                    cur.execute("DELETE FROM parent_alert_logs WHERE employee_id = ?", (emp_id,))
+                    cur.execute("DELETE FROM attendance WHERE student_id = ?", (code,))
+                    cur.execute("DELETE FROM students WHERE student_id = ?", (code,))
+                    cur.execute("DELETE FROM users WHERE username = ?", (code,))
+                    cur.execute("DELETE FROM employees WHERE id = ?", (emp_id,))
+                cur.execute("DELETE FROM notifications WHERE message LIKE ? OR title LIKE ?", (f"%{code}%", "%Parent Alert Test Student%"))
+                conn.commit()
+
 if __name__ == "__main__":
     unittest.main()

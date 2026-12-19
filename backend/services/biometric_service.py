@@ -206,6 +206,120 @@ class BiometricService:
 
         return None, 0.0, round(min_distance, 4)
 
+    def _load_enrolled_embeddings(self) -> list:
+        """Loads all active enrolled face embeddings from DB."""
+        with db.get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT fe.employee_id, fe.embedding_json,
+                       e.employee_code, e.full_name, e.department_id, e.designation_class,
+                       d.name as department_name, e.profile_photo_path
+                FROM face_embeddings fe
+                JOIN employees e ON fe.employee_id = e.id
+                LEFT JOIN departments d ON e.department_id = d.id
+                WHERE e.status = 'active'
+            """)
+            rows = cur.fetchall()
+
+        enrolled = []
+        for row in rows:
+            try:
+                vec = np.array(json.loads(row["embedding_json"]), dtype=np.float64)
+                enrolled.append({
+                    "vec": vec,
+                    "employee_info": {
+                        "employee_id": row["employee_id"],
+                        "employee_code": row["employee_code"],
+                        "full_name": row["full_name"],
+                        "department_id": row["department_id"],
+                        "department_name": row["department_name"] or "General",
+                        "designation_class": row["designation_class"],
+                        "profile_photo_path": row["profile_photo_path"],
+                    }
+                })
+            except Exception:
+                continue
+        return enrolled
+
+    def match_all_faces(self, img_rgb: np.ndarray, tolerance: float = None) -> list:
+        """
+        Detects all faces in a frame/group photo and matches each uniquely against enrolled users
+        using greedy best-distance assignment so one student cannot be matched twice.
+        """
+        if tolerance is None:
+            tolerance = Config.FACE_MATCH_TOLERANCE
+
+        face_locations = face_recognition.face_locations(img_rgb, model="hog")
+        if not face_locations:
+            return []
+
+        encodings = face_recognition.face_encodings(img_rgb, known_face_locations=face_locations, num_jitters=1)
+        enrolled = self._load_enrolled_embeddings()
+
+        candidates = []
+        for face_idx, enc in enumerate(encodings):
+            for e_item in enrolled:
+                dist = float(np.linalg.norm(e_item["vec"] - enc))
+                if dist <= tolerance:
+                    candidates.append((dist, face_idx, e_item["employee_info"]))
+
+        candidates.sort(key=lambda x: x[0])
+        assigned_faces = {}
+        used_emp_ids = set()
+        for dist, face_idx, emp_info in candidates:
+            emp_id = emp_info["employee_id"]
+            if face_idx in assigned_faces or emp_id in used_emp_ids:
+                continue
+            confidence = max(0.0, min(1.0, 1.0 - (dist / (tolerance * 1.5))))
+            assigned_faces[face_idx] = (emp_info, round(confidence, 4), round(dist, 4))
+            used_emp_ids.add(emp_id)
+
+        results = []
+        for face_idx, box in enumerate(face_locations):
+            if face_idx in assigned_faces:
+                emp_info, conf, dist = assigned_faces[face_idx]
+                results.append({
+                    "box": list(box),  # [top, right, bottom, left]
+                    "matched": True,
+                    "employee": emp_info,
+                    "confidence": conf,
+                    "distance": dist,
+                })
+            else:
+                results.append({
+                    "box": list(box),
+                    "matched": False,
+                    "employee": None,
+                    "confidence": 0.0,
+                    "distance": None,
+                })
+        return results
+
+    def verify_employee_face(self, employee_id: int, face_embedding: np.ndarray, tolerance: float = None) -> tuple[bool, float, float]:
+        """1:1 biometric verification confirming face belongs to a specific employee_id."""
+        if tolerance is None:
+            tolerance = Config.FACE_MATCH_TOLERANCE
+        with db.get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT embedding_json FROM face_embeddings WHERE employee_id = ?", (employee_id,))
+            rows = cur.fetchall()
+        if not rows:
+            return False, 0.0, 1.0
+
+        min_dist = float("inf")
+        for r in rows:
+            try:
+                vec = np.array(json.loads(r["embedding_json"]), dtype=np.float64)
+                dist = float(np.linalg.norm(vec - face_embedding))
+                if dist < min_dist:
+                    min_dist = dist
+            except Exception:
+                continue
+        if min_dist <= tolerance:
+            conf = max(0.0, min(1.0, 1.0 - (min_dist / (tolerance * 1.5))))
+            return True, round(conf, 4), round(min_dist, 4)
+        return False, 0.0, round(min_dist, 4)
+
     def register_employee_face(self, employee_id: int, image_b64: str, allow_duplicate: bool = False) -> dict:
         """Validates photo, extracts 128-d embedding, verifies anti-duplicate policy,
         saves cropped face photo, and records the embedding into the database."""

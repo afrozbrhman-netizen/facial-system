@@ -26,6 +26,54 @@ def scan_face():
     )
     return jsonify(result)
 
+@attendance_bp.route("/scan-group", methods=["POST"])
+@teacher_or_admin_required
+def scan_group():
+    """Multi-face classroom scanner: marks all recognized faces in a single frame/photo."""
+    data = request.get_json() or {}
+    image_b64 = data.get("image")
+    if not image_b64:
+        return jsonify({"success": False, "message": "No image provided for group scan."}), 400
+
+    mode = data.get("mode", "check_in")
+    subject = data.get("subject", "General")
+    category = data.get("category", "Classroom Lecture")
+
+    result = attendance_service.process_group_scan(
+        image_b64=image_b64,
+        mode=mode,
+        subject=subject,
+        category=category
+    )
+    return jsonify(result)
+
+@attendance_bp.route("/self-check-in", methods=["POST"])
+@login_required
+def self_check_in():
+    """Mobile self check-in combining GPS geofencing + liveness + 1:1 face verification."""
+    data = request.get_json() or {}
+    image_b64 = data.get("image")
+    if not image_b64:
+        return jsonify({"success": False, "message": "Camera photo is required for self check-in."}), 400
+
+    lat = data.get("lat")
+    lng = data.get("lng")
+    mode = data.get("mode", "auto")
+    subject = data.get("subject", "Auto")
+    category = data.get("category", "Mobile Self Check-In")
+
+    result = attendance_service.process_self_check_in(
+        user=g.current_user,
+        image_b64=image_b64,
+        lat=lat,
+        lng=lng,
+        mode=mode,
+        subject=subject,
+        category=category
+    )
+    status_code = 200 if result.get("success") else 400
+    return jsonify(result), status_code
+
 @attendance_bp.route("/manual-mark", methods=["POST"])
 @teacher_or_admin_required
 def manual_mark():

@@ -18,9 +18,10 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
     return check_password_hash(password_hash, password)
 
-def create_token(payload: dict) -> str:
+def create_token(payload: dict, expires_in_seconds: int = None) -> str:
     """Generates a signed, self-contained token with expiry timestamp."""
-    exp = int(time.time()) + (Config.JWT_EXPIRATION_HOURS * 3600)
+    ttl = int(expires_in_seconds) if expires_in_seconds is not None else (Config.JWT_EXPIRATION_HOURS * 3600)
+    exp = int(time.time()) + ttl
     payload_copy = dict(payload)
     payload_copy["exp"] = exp
     payload_bytes = json.dumps(payload_copy, separators=(',', ':')).encode('utf-8')
@@ -61,7 +62,13 @@ def get_current_user():
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
         token = auth_header[7:].strip()
-        return decode_token(token)
+        payload = decode_token(token)
+        if not payload:
+            return None
+        # Reject scoped non-access tokens (e.g. password_reset tokens)
+        if payload.get("token_type") not in (None, "access"):
+            return None
+        return payload
     return None
 
 def login_required(f):

@@ -7,6 +7,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#0b0f19">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
   <title>Attendance Studio 2.0 - Enterprise Biometric System</title>
   <!-- Google Fonts: Inter -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -34,29 +36,203 @@
         </div>
       </div>
 
-      <div id="login-error" style="display: none; padding: 10px 14px; background: var(--danger-light); border: 1px solid var(--danger); border-radius: 8px; color: #f87171; font-size: 13px; margin-bottom: 18px;"></div>
+      <div id="login-error" class="auth-alert auth-alert-error" style="display: none;"></div>
+      <div id="login-success" class="auth-alert auth-alert-success" style="display: none;"></div>
 
-      <form id="login-form" autocomplete="off">
-        <div class="input-group">
-          <label for="login-username">Username or Email</label>
-          <input type="text" id="login-username" class="form-control" placeholder="Enter your username or ID" required autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+      <!-- VIEW 1: SIGN IN -->
+      <div id="auth-view-login">
+        <div class="auth-role-tabs" id="login-role-tabs" role="tablist" aria-label="Select Account Role">
+          <button type="button" class="role-chip active" data-role="">All Roles</button>
+          <button type="button" class="role-chip" data-role="admin">Admin</button>
+          <button type="button" class="role-chip" data-role="teacher_hr">Teacher</button>
+          <button type="button" class="role-chip" data-role="student_employee">Student</button>
         </div>
-        <div class="input-group" style="margin-bottom: 24px;">
-          <label for="login-password">Password</label>
-          <div class="password-input-wrapper">
-            <input type="password" id="login-password" class="form-control" placeholder="Enter your password" required autocomplete="new-password">
-            <button type="button" class="btn-password-toggle" id="btn-toggle-password" title="Show or hide password" aria-label="Toggle password visibility">
-              <svg id="pw-eye-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                <circle cx="12" cy="12" r="3"></circle>
-              </svg>
-            </button>
+
+        <form id="login-form" autocomplete="off">
+          <div class="input-group">
+            <label for="login-username">Username, Email, Phone Number, or ID</label>
+            <input type="text" id="login-username" class="form-control" placeholder="e.g. admin, email@domain.com, or +91 9876543210" required autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
           </div>
+          <div class="input-group" style="margin-bottom: 10px;">
+            <div class="label-row">
+              <label for="login-password" style="margin-bottom: 0;">Password</label>
+              <button type="button" class="btn-link" id="btn-open-forgot">Forgot Password?</button>
+            </div>
+            <div class="password-input-wrapper">
+              <input type="password" id="login-password" class="form-control" placeholder="Enter your password" required autocomplete="new-password">
+              <button type="button" class="btn-password-toggle" id="btn-toggle-password" title="Show or hide password" aria-label="Toggle password visibility">
+                <svg id="pw-eye-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div class="auth-channel-row">
+            <span class="auth-channel-label">Send OTP via:</span>
+            <div class="auth-channel-chips" id="login-channel-tabs">
+              <button type="button" class="role-chip active" data-channel="auto">Auto</button>
+              <button type="button" class="role-chip" data-channel="email">Email</button>
+              <button type="button" class="role-chip" data-channel="sms">Phone (SMS)</button>
+            </div>
+          </div>
+          <div class="auth-security-note">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span>Email &amp; Phone OTP verification for Admin, Teacher &amp; Student</span>
+          </div>
+          <button type="submit" class="btn btn-primary" id="btn-login-submit" style="width: 100%; margin-top: 14px;">
+            Continue with OTP
+          </button>
+        </form>
+      </div>
+
+      <!-- VIEW 2: LOGIN OTP VERIFICATION -->
+      <div id="auth-view-login-otp" style="display: none;">
+        <div class="otp-header">
+          <div class="otp-badge" id="login-otp-role-badge">Account Verification</div>
+          <h3 class="otp-title">Enter Verification OTP</h3>
+          <p class="otp-subtitle" id="login-otp-subtitle">We sent a 6-digit OTP to your registered email.</p>
         </div>
-        <button type="submit" class="btn btn-primary" style="width: 100%;">
-          Sign In to Terminal
+
+        <div id="login-otp-demo-box" class="otp-demo-box" style="display: none;">
+          <div class="otp-demo-label" id="login-otp-demo-label">Demo Mode OTP (Gateway not configured)</div>
+          <div class="otp-demo-code" id="login-otp-demo-code">000000</div>
+        </div>
+
+        <form id="login-otp-form" autocomplete="off">
+          <div class="otp-input-group" id="login-otp-inputs" aria-label="6-digit OTP input">
+            <input type="text" inputmode="numeric" maxlength="1" class="otp-digit" aria-label="OTP digit 1" required>
+            <input type="text" inputmode="numeric" maxlength="1" class="otp-digit" aria-label="OTP digit 2" required>
+            <input type="text" inputmode="numeric" maxlength="1" class="otp-digit" aria-label="OTP digit 3" required>
+            <input type="text" inputmode="numeric" maxlength="1" class="otp-digit" aria-label="OTP digit 4" required>
+            <input type="text" inputmode="numeric" maxlength="1" class="otp-digit" aria-label="OTP digit 5" required>
+            <input type="text" inputmode="numeric" maxlength="1" class="otp-digit" aria-label="OTP digit 6" required>
+          </div>
+
+          <div class="otp-meta-row">
+            <span class="otp-timer" id="login-otp-timer">Expires in 05:00</span>
+            <button type="button" class="btn-link" id="btn-login-resend-otp" disabled>Resend OTP (30s)</button>
+          </div>
+          <div style="text-align: right; margin-bottom: 6px;">
+            <button type="button" class="btn-link" id="btn-login-switch-channel" style="display: none; font-size: 11.5px;"></button>
+          </div>
+
+          <button type="submit" class="btn btn-primary" id="btn-login-verify-otp" style="width: 100%; margin-top: 10px;">
+            Verify &amp; Sign In
+          </button>
+          <button type="button" class="btn btn-secondary" id="btn-login-otp-back" style="width: 100%; margin-top: 10px;">
+            Back to Sign In
+          </button>
+        </form>
+      </div>
+
+      <!-- VIEW 3: FORGOT PASSWORD (3-STEP OTP RESET) -->
+      <div id="auth-view-forgot" style="display: none;">
+        <div class="otp-header" style="margin-bottom: 14px;">
+          <h3 class="otp-title">Reset Password</h3>
+          <p class="otp-subtitle" id="forgot-subtitle">Verify your identity with an OTP to reset your password.</p>
+        </div>
+
+        <div class="auth-steps" id="forgot-steps">
+          <div class="auth-step active" data-step="1"><span>1</span> Account</div>
+          <div class="auth-step-line"></div>
+          <div class="auth-step" data-step="2"><span>2</span> OTP</div>
+          <div class="auth-step-line"></div>
+          <div class="auth-step" data-step="3"><span>3</span> Password</div>
+        </div>
+
+        <!-- Step 1: Identify Account & Role -->
+        <form id="forgot-request-form" autocomplete="off">
+          <div class="auth-role-tabs" id="forgot-role-tabs" role="tablist" aria-label="Select Role for Password Reset">
+            <button type="button" class="role-chip active" data-role="">All Roles</button>
+            <button type="button" class="role-chip" data-role="admin">Admin</button>
+            <button type="button" class="role-chip" data-role="teacher_hr">Teacher</button>
+            <button type="button" class="role-chip" data-role="student_employee">Student</button>
+          </div>
+          <div class="input-group" style="margin-bottom: 12px;">
+            <label for="forgot-identifier">Username, Email, Phone Number, or ID</label>
+            <input type="text" id="forgot-identifier" class="form-control" placeholder="e.g. admin, email@domain.com, or +91 9876543210" required autocomplete="off" spellcheck="false">
+          </div>
+          <div class="auth-channel-row" style="margin-bottom: 16px;">
+            <span class="auth-channel-label">Send OTP via:</span>
+            <div class="auth-channel-chips" id="forgot-channel-tabs">
+              <button type="button" class="role-chip active" data-channel="auto">Auto</button>
+              <button type="button" class="role-chip" data-channel="email">Email</button>
+              <button type="button" class="role-chip" data-channel="sms">Phone (SMS)</button>
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary" id="btn-forgot-send-otp" style="width: 100%;">
+            Send Verification OTP
+          </button>
+        </form>
+
+        <!-- Step 2: Verify OTP -->
+        <form id="forgot-verify-form" style="display: none;" autocomplete="off">
+          <div class="otp-badge" id="forgot-otp-role-badge" style="display: inline-block; margin-bottom: 10px;">Account</div>
+          <p class="otp-subtitle" id="forgot-otp-info" style="margin-bottom: 14px;">Enter the 6-digit OTP sent to your email or phone.</p>
+
+          <div id="forgot-otp-demo-box" class="otp-demo-box" style="display: none;">
+            <div class="otp-demo-label" id="forgot-otp-demo-label">Demo Mode OTP (Gateway not configured)</div>
+            <div class="otp-demo-code" id="forgot-otp-demo-code">000000</div>
+          </div>
+
+          <div class="otp-input-group" id="forgot-otp-inputs" aria-label="6-digit reset OTP input">
+            <input type="text" inputmode="numeric" maxlength="1" class="otp-digit" aria-label="Reset OTP digit 1" required>
+            <input type="text" inputmode="numeric" maxlength="1" class="otp-digit" aria-label="Reset OTP digit 2" required>
+            <input type="text" inputmode="numeric" maxlength="1" class="otp-digit" aria-label="Reset OTP digit 3" required>
+            <input type="text" inputmode="numeric" maxlength="1" class="otp-digit" aria-label="Reset OTP digit 4" required>
+            <input type="text" inputmode="numeric" maxlength="1" class="otp-digit" aria-label="Reset OTP digit 5" required>
+            <input type="text" inputmode="numeric" maxlength="1" class="otp-digit" aria-label="Reset OTP digit 6" required>
+          </div>
+
+          <div class="otp-meta-row">
+            <span class="otp-timer" id="forgot-otp-timer">Expires in 05:00</span>
+            <button type="button" class="btn-link" id="btn-forgot-resend-otp" disabled>Resend OTP (30s)</button>
+          </div>
+          <div style="text-align: right; margin-bottom: 6px;">
+            <button type="button" class="btn-link" id="btn-forgot-switch-channel" style="display: none; font-size: 11.5px;"></button>
+          </div>
+
+          <button type="submit" class="btn btn-primary" id="btn-forgot-verify-otp" style="width: 100%; margin-top: 10px;">
+            Verify OTP
+          </button>
+        </form>
+
+        <!-- Step 3: Set New Password -->
+        <form id="forgot-reset-form" style="display: none;" autocomplete="off">
+          <div class="input-group">
+            <label for="forgot-new-password">New Password</label>
+            <div class="password-input-wrapper">
+              <input type="password" id="forgot-new-password" class="form-control" placeholder="Minimum 6 characters" required minlength="6" autocomplete="new-password">
+              <button type="button" class="btn-password-toggle" data-toggle-target="forgot-new-password" title="Show or hide password" aria-label="Toggle new password visibility">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div class="input-group" style="margin-bottom: 18px;">
+            <label for="forgot-confirm-password">Confirm New Password</label>
+            <div class="password-input-wrapper">
+              <input type="password" id="forgot-confirm-password" class="form-control" placeholder="Re-enter new password" required minlength="6" autocomplete="new-password">
+              <button type="button" class="btn-password-toggle" data-toggle-target="forgot-confirm-password" title="Show or hide password" aria-label="Toggle confirm password visibility">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary" id="btn-forgot-reset-submit" style="width: 100%;">
+            Reset Password
+          </button>
+        </form>
+
+        <button type="button" class="btn btn-secondary" id="btn-forgot-back" style="width: 100%; margin-top: 10px;">
+          Back to Sign In
         </button>
-      </form>
+      </div>
     </div>
   </div>
 
@@ -98,7 +274,15 @@
         </a>
         <a class="nav-item" data-tab="reports" data-permission="admin,teacher_hr,faculty,teacher,hr">
           <svg viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-          Reports & Exports
+          Reports &amp; Exports
+        </a>
+        <a class="nav-item" data-tab="leaves" data-permission="admin,teacher_hr,student_employee,faculty,teacher,hr">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          Leaves &amp; Holidays
+        </a>
+        <a class="nav-item" data-tab="profile" data-permission="admin,teacher_hr,student_employee,faculty,teacher,hr">
+          <svg viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          My Profile
         </a>
 
         <div class="nav-label" data-permission="admin">Administration</div>
@@ -146,14 +330,23 @@
             <p>Real-Time Deep ResNet 128-d Biometrics &amp; Anti-Spoofing</p>
           </div>
         </div>
-        <div class="header-actions">
-          <div class="live-badge">
-            <div class="live-dot"></div>
-            Biometric AI Online
+        <div class="header-actions" style="position: relative; gap: 10px;">
+          <button class="btn btn-secondary btn-sm" id="btn-pwa-install" style="display: none;">Install App</button>
+          <div class="notif-wrapper">
+            <button class="icon-btn" id="btn-notif-bell" title="Notifications" aria-label="Notifications">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 006 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></svg>
+              <span class="notif-badge" id="notif-unread-badge" style="display: none;">0</span>
+            </button>
+            <div class="notif-dropdown" id="notif-dropdown" style="display: none;">
+              <div class="notif-dropdown-header">
+                <span>Notifications</span>
+                <button class="btn-link" id="btn-notif-read-all">Mark all read</button>
+              </div>
+              <div class="notif-list" id="notif-list">
+                <div class="notif-empty">No notifications yet.</div>
+              </div>
+            </div>
           </div>
-        </div>
-      </header>
-        <div class="header-actions">
           <div class="live-badge">
             <div class="live-dot"></div>
             Biometric AI Online
@@ -300,10 +493,27 @@
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 7h-3a2 2 0 0 1-2-2V2"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/><polyline points="7 11 11 15 7 19"/><line x1="11" y1="15" x2="2" y2="15"/></svg>
                   <span id="flip-camera-label">Flip Camera</span>
                 </button>
-                <button class="btn btn-secondary" id="btn-manual-scan" style="flex: 1; min-width: 110px;">
+                <button class="btn btn-secondary" id="btn-manual-scan" style="flex: 1; min-width: 100px;">
                   Scan Frame
                 </button>
+                <button class="btn btn-secondary" id="btn-group-scan" style="flex: 1; min-width: 115px;" data-permission="admin,teacher_hr">
+                  Group Scan
+                </button>
               </div>
+              <div style="display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; align-items: center;">
+                <label class="btn btn-secondary btn-sm" style="cursor: pointer;" data-permission="admin,teacher_hr">
+                  Upload Group Photo
+                  <input type="file" id="group-photo-input" accept="image/*" style="display: none;">
+                </label>
+                <button class="btn btn-secondary btn-sm" id="btn-kiosk-mode" type="button">
+                  Full-Screen Kiosk
+                </button>
+                <label class="toggle-chip">
+                  <input type="checkbox" id="toggle-voice-feedback" checked>
+                  <span>Voice Announcements</span>
+                </label>
+              </div>
+              <div id="group-scan-results" class="card" style="display: none; margin-top: 14px; padding: 14px;"></div>
             </div>
 
             <!-- Right: Config & Verification Feedback -->
@@ -312,7 +522,9 @@
               <div class="card" style="padding: 20px;">
                 <div class="card-header" style="margin-bottom: 12px;">
                   <h3 class="card-title">Session Parameters</h3>
+                  <button type="button" class="btn-link" id="btn-auto-timetable">Auto-Select Class</button>
                 </div>
+                <div id="timetable-active-banner" style="display: none; margin-bottom: 10px; font-size: 12px; color: #34d399;"></div>
                 <div class="input-group" style="margin-bottom: 12px;">
                   <label>Terminal Mode</label>
                   <select id="scanner-mode" class="form-control">
@@ -376,13 +588,14 @@
                     <th>Code / ID</th>
                     <th>Department</th>
                     <th>Designation</th>
+                    <th>Parent Contact</th>
                     <th>Face Biometrics</th>
                     <th>Status</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody id="employees-tbody">
-                  <tr><td colspan="7" style="text-align: center; color: var(--text-dim); padding: 30px;">Loading directory...</td></tr>
+                  <tr><td colspan="8" style="text-align: center; color: var(--text-dim); padding: 30px;">Loading directory...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -458,17 +671,48 @@
             <p style="font-size: 13.5px; color: var(--text-muted); margin-bottom: 18px;">
               Generate and export comprehensive reports for administrative audits, monthly reviews, and parent/management notifications.
             </p>
-            <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+            <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
               <button class="btn btn-secondary" onclick="Records.downloadExport('excel')">
-                Download Full Log (Excel)
+                Full Log (Excel)
+              </button>
+              <button class="btn btn-secondary" onclick="Features.downloadPdf('daily')">
+                Full Log (PDF)
               </button>
               <button class="btn btn-secondary" id="btn-export-low-excel">
-                Download Low Attendance Report (&lt; 75%)
+                Low Attendance (Excel)
+              </button>
+              <button class="btn btn-secondary" onclick="Features.downloadPdf('low_attendance')">
+                Low Attendance (PDF)
               </button>
               <button class="btn btn-secondary" id="btn-export-low-csv">
-                Download Low Attendance (CSV)
+                Low Attendance (CSV)
+              </button>
+              <button class="btn btn-primary" onclick="Features.sendLowAttendanceAlerts()">
+                Send Low-Attendance Alerts
               </button>
             </div>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border);">
+              <input type="text" id="email-report-recipients" class="form-control" placeholder="Email report to (comma-separated emails)" style="flex: 1; min-width: 240px;">
+              <select id="email-report-format" class="form-control" style="width: 120px;">
+                <option value="pdf">PDF</option>
+                <option value="excel">Excel</option>
+                <option value="csv">CSV</option>
+              </select>
+              <button class="btn btn-secondary" onclick="Features.sendDailyReportEmail()">Email Report</button>
+            </div>
+          </div>
+
+          <!-- Monthly Calendar Heatmap -->
+          <div class="card" style="margin-bottom: 24px;">
+            <div class="card-header" style="flex-wrap: wrap; gap: 10px;">
+              <h3 class="card-title">Monthly Attendance Calendar Heatmap</h3>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <input type="month" id="report-cal-month" class="form-control" style="width: 165px;">
+                <input type="text" id="report-cal-emp" class="form-control" placeholder="Student ID (optional)" style="width: 170px;">
+                <button class="btn btn-secondary btn-sm" onclick="Features.loadReportCalendar()">Load</button>
+              </div>
+            </div>
+            <div id="report-cal-container"></div>
           </div>
 
           <!-- Low Attendance Risk Table -->
@@ -493,6 +737,56 @@
                 </thead>
                 <tbody id="low-att-tbody">
                   <tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 25px;">Checking attendance compliance...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Absent Student Parent Notifications (SMS & Email) -->
+          <div class="card" style="margin-top: 24px;">
+            <div class="card-header" style="flex-wrap: wrap; gap: 10px;">
+              <h3 class="card-title">Absent Student Parent Alerts (SMS &amp; Email)</h3>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                <input type="date" id="parent-alert-date" class="form-control" style="width: 155px;">
+                <button class="btn btn-secondary btn-sm" onclick="Features.loadAbsentPreview()">Check Absent</button>
+                <button class="btn btn-danger btn-sm" onclick="Features.sendBulkParentAlerts()">Notify All Absent Parents</button>
+              </div>
+            </div>
+            <p style="font-size: 12.5px; color: var(--text-muted); margin-bottom: 12px;">
+              Students marked <strong>Absent</strong> automatically trigger a parent alert. Approved leaves and holidays are skipped. Configure parent phone numbers in <strong>Staff &amp; Students &rarr; Parent</strong>.
+            </p>
+            <div id="absent-preview-summary" style="font-size: 12.5px; color: var(--accent); margin-bottom: 10px;"></div>
+            <div class="table-responsive" style="margin-bottom: 18px;">
+              <table class="custom-table">
+                <thead>
+                  <tr>
+                    <th>Student</th>
+                    <th>Parent / Guardian</th>
+                    <th>Parent Phone / Email</th>
+                    <th>Alert Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="absent-preview-tbody">
+                  <tr><td colspan="5" style="text-align: center; color: var(--text-dim); padding: 16px;">Click "Check Absent" to load absent students.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <h4 style="font-size: 13.5px; color: #fff; margin-bottom: 8px;">Recent Parent Alert Delivery Log</h4>
+            <div class="table-responsive">
+              <table class="custom-table">
+                <thead>
+                  <tr>
+                    <th>Date / Time</th>
+                    <th>Student</th>
+                    <th>Parent Contact</th>
+                    <th>Channel</th>
+                    <th>Status</th>
+                    <th>Details</th>
+                  </tr>
+                </thead>
+                <tbody id="parent-alert-logs-tbody">
+                  <tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 16px;">No parent alerts logged yet.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -526,7 +820,21 @@
                   <label>Minimum Attendance Requirement (%)</label>
                   <input type="number" id="rule-min-pct" class="form-control" value="75" min="1" max="100">
                 </div>
-                <button type="submit" class="btn btn-primary" style="margin-top: 10px;">Save Policy Rules</button>
+                <div style="padding: 12px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 12px;">
+                  <label class="toggle-chip" style="margin-bottom: 10px;">
+                    <input type="checkbox" id="rule-geofence-enabled">
+                    <span>Enable GPS Geofencing for Mobile Self Check-In</span>
+                  </label>
+                  <div class="grid-2" style="gap: 8px; margin-bottom: 8px;">
+                    <input type="number" step="any" id="rule-geo-lat" class="form-control" placeholder="Latitude">
+                    <input type="number" step="any" id="rule-geo-lng" class="form-control" placeholder="Longitude">
+                  </div>
+                  <div style="display: flex; gap: 8px; align-items: center;">
+                    <input type="number" id="rule-geo-radius" class="form-control" placeholder="Radius (m)" value="200" min="10" style="flex: 1;">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="Features.fillCurrentLocation()">Use My Location</button>
+                  </div>
+                </div>
+                <button type="submit" class="btn btn-primary" style="margin-top: 4px;">Save Policy &amp; Geofence</button>
               </form>
             </div>
 
@@ -556,7 +864,11 @@
               </div>
               <div class="input-group" style="margin-bottom: 0;">
                 <label>Email</label>
-                <input type="email" id="new-user-email" class="form-control">
+                <input type="email" id="new-user-email" class="form-control" placeholder="user@domain.com">
+              </div>
+              <div class="input-group" style="margin-bottom: 0;">
+                <label>Phone Number</label>
+                <input type="tel" id="new-user-phone" class="form-control" placeholder="+91 9876543210">
               </div>
               <div class="input-group" style="margin-bottom: 0;">
                 <label>Password</label>
@@ -573,6 +885,297 @@
                 <button type="submit" class="btn btn-primary" style="width: 100%;">Create Account</button>
               </div>
             </form>
+          </div>
+
+          <!-- SMTP Email & Security Hardening Status -->
+          <div class="grid-2" style="margin-top: 24px;">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Email (SMTP) Config for Real OTP &amp; Alerts</h3>
+                <span class="badge" id="smtp-status-badge">Checking...</span>
+              </div>
+              <form id="settings-smtp-form">
+                <label class="toggle-chip" style="margin-bottom: 12px;">
+                  <input type="checkbox" id="smtp-enabled">
+                  <span>Enable Outbound SMTP Emails</span>
+                </label>
+                <div class="grid-2" style="gap: 10px; margin-bottom: 10px;">
+                  <div class="input-group" style="margin-bottom: 0;">
+                    <label>SMTP Host</label>
+                    <input type="text" id="smtp-host" class="form-control" placeholder="smtp.gmail.com">
+                  </div>
+                  <div class="input-group" style="margin-bottom: 0;">
+                    <label>Port</label>
+                    <input type="number" id="smtp-port" class="form-control" value="587">
+                  </div>
+                </div>
+                <div class="input-group">
+                  <label>SMTP Username / Email</label>
+                  <input type="text" id="smtp-user" class="form-control" placeholder="your-email@gmail.com">
+                </div>
+                <div class="input-group">
+                  <label>App Password / SMTP Password</label>
+                  <input type="password" id="smtp-password" class="form-control" placeholder="Leave blank to keep existing">
+                </div>
+                <div class="input-group">
+                  <label>From Address (Optional)</label>
+                  <input type="text" id="smtp-from" class="form-control" placeholder="Defaults to SMTP Username">
+                </div>
+                <label class="toggle-chip" style="margin-bottom: 12px;">
+                  <input type="checkbox" id="smtp-use-tls" checked>
+                  <span>Use TLS Encryption</span>
+                </label>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                  <button type="submit" class="btn btn-primary btn-sm">Save SMTP Settings</button>
+                  <input type="email" id="smtp-test-email" class="form-control" placeholder="Test recipient email" style="flex: 1; min-width: 170px;">
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="Features.testSmtpEmail()">Send Test</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Cloud &amp; Security Hardening Status</h3>
+              </div>
+              <div id="security-status-panel" style="font-size: 13px; color: var(--text-muted); line-height: 1.8;">Loading status...</div>
+            </div>
+          </div>
+
+          <!-- SMS Gateway (Twilio) Config for Phone OTP -->
+          <div class="card" style="margin-top: 24px;">
+            <div class="card-header">
+              <h3 class="card-title">SMS Gateway (Twilio) Config for Phone OTP</h3>
+              <span class="badge" id="sms-status-badge">Checking...</span>
+            </div>
+            <form id="settings-sms-form">
+              <label class="toggle-chip" style="margin-bottom: 12px;">
+                <input type="checkbox" id="sms-enabled">
+                <span>Enable Outbound SMS OTP Delivery</span>
+              </label>
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-bottom: 12px;">
+                <div class="input-group" style="margin-bottom: 0;">
+                  <label>Twilio Account SID</label>
+                  <input type="text" id="sms-account-sid" class="form-control" placeholder="ACxxxxxxxxxxxxxxxx">
+                </div>
+                <div class="input-group" style="margin-bottom: 0;">
+                  <label>Auth Token</label>
+                  <input type="password" id="sms-auth-token" class="form-control" placeholder="Leave blank to keep existing">
+                </div>
+                <div class="input-group" style="margin-bottom: 0;">
+                  <label>From Number (E.164)</label>
+                  <input type="text" id="sms-from-number" class="form-control" placeholder="+1234567890">
+                </div>
+              </div>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <button type="submit" class="btn btn-primary btn-sm">Save SMS Settings</button>
+                <input type="tel" id="sms-test-phone" class="form-control" placeholder="Test phone e.g. +919876543210" style="flex: 1; min-width: 200px;">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="Features.testSms()">Send Test SMS</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Class Timetable Manager -->
+          <div class="card" style="margin-top: 24px;">
+            <div class="card-header">
+              <h3 class="card-title">Weekly Class Timetable (Auto-Selects Subject in Scanner)</h3>
+            </div>
+            <form id="settings-timetable-form" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; align-items: end; margin-bottom: 16px;">
+              <div class="input-group" style="margin-bottom: 0;">
+                <label>Day</label>
+                <select id="tt-day" class="form-control">
+                  <option value="0">Monday</option>
+                  <option value="1">Tuesday</option>
+                  <option value="2">Wednesday</option>
+                  <option value="3">Thursday</option>
+                  <option value="4">Friday</option>
+                  <option value="5">Saturday</option>
+                  <option value="6">Sunday</option>
+                </select>
+              </div>
+              <div class="input-group" style="margin-bottom: 0;">
+                <label>Start Time</label>
+                <input type="time" id="tt-start" class="form-control" required value="09:00">
+              </div>
+              <div class="input-group" style="margin-bottom: 0;">
+                <label>End Time</label>
+                <input type="time" id="tt-end" class="form-control" required value="10:00">
+              </div>
+              <div class="input-group" style="margin-bottom: 0;">
+                <label>Subject</label>
+                <input type="text" id="tt-subject" class="form-control" placeholder="e.g. Data Structures" required>
+              </div>
+              <div class="input-group" style="margin-bottom: 0;">
+                <label>Category</label>
+                <select id="tt-category" class="form-control">
+                  <option value="Classroom Lecture">Classroom Lecture</option>
+                  <option value="Lab Session">Lab Session</option>
+                  <option value="Office Shift">Office Shift</option>
+                </select>
+              </div>
+              <div class="input-group" style="margin-bottom: 0;">
+                <label>Room</label>
+                <input type="text" id="tt-room" class="form-control" placeholder="Room 204">
+              </div>
+              <button type="submit" class="btn btn-primary" style="height: 42px;">Add Slot</button>
+            </form>
+            <div id="settings-timetable-list"></div>
+          </div>
+        </div>
+
+        <!-- =================================================================
+             TAB: LEAVES & HOLIDAY CALENDAR (All Roles)
+             ================================================================= -->
+        <div class="tab-pane" id="tab-leaves">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Apply for Leave</h3>
+              </div>
+              <form id="leave-apply-form">
+                <div class="grid-2" style="gap: 10px; margin-bottom: 10px;">
+                  <div class="input-group" style="margin-bottom: 0;">
+                    <label>Start Date</label>
+                    <input type="date" id="leave-start" class="form-control" required>
+                  </div>
+                  <div class="input-group" style="margin-bottom: 0;">
+                    <label>End Date</label>
+                    <input type="date" id="leave-end" class="form-control" required>
+                  </div>
+                </div>
+                <div class="input-group">
+                  <label>Leave Type</label>
+                  <select id="leave-type" class="form-control">
+                    <option value="Casual">Casual Leave</option>
+                    <option value="Medical">Medical Leave</option>
+                    <option value="Duty">On-Duty / Event</option>
+                    <option value="Emergency">Emergency</option>
+                  </select>
+                </div>
+                <div class="input-group">
+                  <label>Reason</label>
+                  <input type="text" id="leave-reason" class="form-control" placeholder="Brief reason for leave" required>
+                </div>
+                <button type="submit" class="btn btn-primary">Submit Leave Request</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Holiday Calendar</h3>
+              </div>
+              <form id="holiday-add-form" data-permission="admin" style="display: grid; grid-template-columns: 140px 1fr auto; gap: 8px; margin-bottom: 14px;">
+                <input type="date" id="holiday-date" class="form-control" required>
+                <input type="text" id="holiday-name" class="form-control" placeholder="Holiday Name" required>
+                <button type="submit" class="btn btn-secondary">Add</button>
+              </form>
+              <div id="holidays-list" style="max-height: 240px; overflow-y: auto;"></div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top: 24px;">
+            <div class="card-header">
+              <h3 class="card-title">Leave Requests</h3>
+              <select id="leave-status-filter" class="form-control" style="width: 150px;" onchange="Features.loadLeaves()">
+                <option value="">All Statuses</option>
+                <option value="Pending">Pending</option>
+                <option value="Approved">Approved</option>
+                <option value="Rejected">Rejected</option>
+              </select>
+            </div>
+            <div class="table-responsive">
+              <table class="custom-table">
+                <thead>
+                  <tr>
+                    <th>Applicant</th>
+                    <th>Dates</th>
+                    <th>Type</th>
+                    <th>Reason</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="leaves-tbody">
+                  <tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 20px;">Loading leave requests...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- =================================================================
+             TAB: MY PROFILE, SELF CHECK-IN & CHANGE PASSWORD (All Roles)
+             ================================================================= -->
+        <div class="tab-pane" id="tab-profile">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">My Account Profile</h3>
+                <button class="btn btn-secondary btn-sm" onclick="Features.downloadMyPdf()">Download My PDF</button>
+              </div>
+              <div id="profile-summary-body" style="font-size: 13.5px; color: var(--text-muted); line-height: 1.7;">Loading profile...</div>
+              <form id="update-contact-form" style="margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border);">
+                <div style="font-size: 12.5px; font-weight: 700; color: #fff; margin-bottom: 10px;">Email &amp; Phone for Login / OTP Authentication</div>
+                <div class="grid-2" style="gap: 10px; margin-bottom: 10px;">
+                  <div class="input-group" style="margin-bottom: 0;">
+                    <label>Email Address</label>
+                    <input type="email" id="contact-email" class="form-control" placeholder="you@domain.com">
+                  </div>
+                  <div class="input-group" style="margin-bottom: 0;">
+                    <label>Phone Number</label>
+                    <input type="tel" id="contact-phone" class="form-control" placeholder="+91 9876543210">
+                  </div>
+                </div>
+                <button type="submit" class="btn btn-secondary btn-sm">Save Email &amp; Phone</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Change Password</h3>
+              </div>
+              <form id="change-password-form">
+                <div class="input-group">
+                  <label>Current Password</label>
+                  <input type="password" id="chg-curr-pwd" class="form-control" required autocomplete="current-password">
+                </div>
+                <div class="input-group">
+                  <label>New Password (min 6 characters)</label>
+                  <input type="password" id="chg-new-pwd" class="form-control" required minlength="6" autocomplete="new-password">
+                </div>
+                <div class="input-group">
+                  <label>Confirm New Password</label>
+                  <input type="password" id="chg-conf-pwd" class="form-control" required minlength="6" autocomplete="new-password">
+                </div>
+                <button type="submit" class="btn btn-primary">Update Password</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="grid-2" style="margin-top: 24px;">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Mobile Self Check-In (Face + GPS)</h3>
+              </div>
+              <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">
+                Mark your own attendance using live camera liveness verification and GPS location check.
+              </p>
+              <div style="position: relative; width: 100%; max-width: 300px; aspect-ratio: 4/3; margin: 0 auto 12px; background: #000; border-radius: 10px; overflow: hidden; border: 1px solid var(--border);">
+                <video id="self-checkin-video" autoplay playsinline muted style="width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1);"></video>
+              </div>
+              <div id="self-checkin-status" style="font-size: 12.5px; color: var(--text-muted); text-align: center; margin-bottom: 12px;">Camera inactive.</div>
+              <div style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-self-cam-toggle" onclick="Features.toggleSelfCheckInCamera()">Start Camera</button>
+                <button type="button" class="btn btn-primary btn-sm" onclick="Features.submitSelfCheckIn()">Verify Face &amp; Check In</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header" style="flex-wrap: wrap; gap: 8px;">
+                <h3 class="card-title">My Monthly Attendance Calendar</h3>
+                <input type="month" id="profile-cal-month" class="form-control" style="width: 165px;" onchange="Features.loadProfileCalendar()">
+              </div>
+              <div id="profile-cal-container"></div>
+            </div>
           </div>
         </div>
 
@@ -663,10 +1266,58 @@
               <input type="password" id="add-emp-password" class="form-control" placeholder="Leave blank for: [Code]@123">
             </div>
           </div>
+          <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);">
+            <div style="font-size: 12px; font-weight: 700; color: var(--accent); margin-bottom: 8px;">Parent / Guardian Contact (for Absent Alerts)</div>
+            <div class="input-group">
+              <label>Parent / Guardian Name</label>
+              <input type="text" id="add-emp-parent-name" class="form-control" placeholder="e.g. Mr. Rajesh Kumar">
+            </div>
+            <div class="grid-2" style="margin-bottom: 0; gap: 12px;">
+              <div class="input-group" style="margin-bottom: 0;">
+                <label>Parent Phone Number (SMS)</label>
+                <input type="tel" id="add-emp-parent-phone" class="form-control" placeholder="+91 9876543210">
+              </div>
+              <div class="input-group" style="margin-bottom: 0;">
+                <label>Parent Email (Optional)</label>
+                <input type="email" id="add-emp-parent-email" class="form-control" placeholder="parent@gmail.com">
+              </div>
+            </div>
+          </div>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" onclick="Employees.closeAddModal()">Cancel</button>
           <button type="submit" class="btn btn-primary">Save Profile</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: EDIT PARENT / GUARDIAN CONTACT -->
+  <div class="modal-backdrop" id="modal-parent-contact">
+    <div class="modal-dialog" style="max-width: 440px;">
+      <div class="modal-header">
+        <h3 id="parent-modal-title">Parent / Guardian Contact</h3>
+        <button class="modal-close" onclick="Employees.closeParentModal()">&times;</button>
+      </div>
+      <form id="parent-contact-form">
+        <div class="modal-body">
+          <p id="parent-modal-subtitle" style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px;"></p>
+          <div class="input-group">
+            <label>Parent / Guardian Name</label>
+            <input type="text" id="edit-parent-name" class="form-control" placeholder="e.g. Father / Mother Name">
+          </div>
+          <div class="input-group">
+            <label>Parent Phone Number (for Absent SMS)</label>
+            <input type="tel" id="edit-parent-phone" class="form-control" placeholder="+91 9876543210">
+          </div>
+          <div class="input-group" style="margin-bottom: 0;">
+            <label>Parent Email (Optional, for Absent Email)</label>
+            <input type="email" id="edit-parent-email" class="form-control" placeholder="parent@gmail.com">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="Employees.closeParentModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Parent Contact</button>
         </div>
       </form>
     </div>
@@ -791,6 +1442,7 @@
   <script src="/static/js/employees.js"></script>
   <script src="/static/js/records.js"></script>
   <script src="/static/js/settings.js"></script>
+  <script src="/static/js/features.js"></script>
   <script src="/static/js/app.js"></script>
 </body>
 </html>
