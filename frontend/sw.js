@@ -1,4 +1,4 @@
-const CACHE_NAME = "attendance-studio-v2-3";
+const CACHE_NAME = "attendance-studio-v2-4";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
