@@ -54,6 +54,9 @@ class Config:
     _smtp_configured = bool(SMTP_HOST and SMTP_USER and SMTP_PASSWORD)
     _otp_demo_env = os.environ.get("OTP_DEMO_MODE", "").strip().lower()
     OTP_DEMO_MODE = (_otp_demo_env in ("1", "true", "yes")) if _otp_demo_env else (not _smtp_configured)
+    # Optional inbox override for accounts still using placeholder emails (@attendance.studio, @student.local, etc.)
+    # Falls back automatically to active SMTP_USER (from DB or env) when left unset.
+    ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "").strip()
 
     # SMS Gateway Configuration (Twilio REST API - optional)
     TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()

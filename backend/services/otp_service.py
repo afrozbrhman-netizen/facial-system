@@ -96,21 +96,72 @@ def _resolve_channel(requested: str, email: str, phone: str) -> tuple[str, str |
     return "email", None  # fallback for demo mode if neither is set
 
 
-def send_otp_email(to_email: str, otp_code: str, purpose: str, user_name: str, role: str) -> tuple[bool, str]:
-    """Sends an OTP code via effective SMTP config (Admin DB settings or env vars)."""
+PLACEHOLDER_EMAIL_SUFFIXES = (
+    "@attendance.studio",
+    "@student.local",
+    ".local",
+    ".invalid",
+    "@domain.com",
+    "@example.com",
+)
+
+
+def _is_placeholder_email(email: str) -> bool:
+    e = str(email or "").strip().lower()
+    if not e or "@" not in e:
+        return True
+    return any(e.endswith(suf) for suf in PLACEHOLDER_EMAIL_SUFFIXES)
+
+
+def _resolve_email_target(email: str, smtp_cfg: dict) -> tuple[str, bool]:
+    """
+    Returns (target_email, used_fallback).
+    Routes placeholder/unregistered emails (e.g. admin@attendance.studio, @student.local)
+    to ADMIN_EMAIL / SMTP_USER when SMTP is configured so admins are never locked out.
+    """
+    fallback = (Config.ADMIN_EMAIL or smtp_cfg.get("smtp_user") or "").strip()
+    if _is_placeholder_email(email) and fallback and "@" in fallback:
+        return fallback, True
+    return email, False
+
+
+def send_otp_email(to_email: str, otp_code: str, purpose: str, user_name: str, role: str) -> tuple[bool, str, str, bool]:
+    """
+    Sends an OTP code via effective SMTP config (Admin DB settings or env vars).
+    Returns (sent_live, delivery_channel, target_email_used, used_fallback).
+    """
     smtp_cfg = email_service.get_effective_config()
-    if not (smtp_cfg["configured"] and to_email):
-        return False, "demo"
+    if not smtp_cfg["configured"]:
+        return False, "demo", to_email, False
+
+    target_email, used_fallback = _resolve_email_target(to_email, smtp_cfg)
+    if not target_email:
+        return False, "demo", to_email, False
 
     role_label = get_role_label(role)
     action_text = "Sign-In Verification" if purpose == "login" else "Password Reset"
-    subject = f"Attendance Studio - {action_text} OTP: {otp_code}"
+    subject = f"Attendance Studio - {action_text} OTP for {user_name}: {otp_code}"
+    fallback_note_plain = (
+        f"\nNote: Delivered to your admin/SMTP inbox because '{to_email or 'no email'}' is a placeholder address. "
+        f"Update your real email under My Profile once logged in.\n"
+        if used_fallback
+        else ""
+    )
+    fallback_note_html = (
+        f'<p style="margin: 12px 0 0; padding: 8px 10px; background: rgba(245,158,11,0.12); '
+        f'border: 1px solid rgba(245,158,11,0.35); border-radius: 6px; font-size: 11.5px; color: #fcd34d;">'
+        f'Delivered to your admin inbox because <strong>{to_email or "no email"}</strong> is a placeholder address. '
+        f'Update your real email under <em>My Profile</em> after signing in.</p>'
+        if used_fallback
+        else ""
+    )
 
     plain_body = (
         f"Hello {user_name},\n\n"
         f"Your 6-digit One-Time Password (OTP) for {action_text} ({role_label}) is:\n\n"
         f"    {otp_code}\n\n"
         f"This code will expire in {Config.OTP_EXPIRY_MINUTES} minutes.\n"
+        f"{fallback_note_plain}"
         f"If you did not request this code, please ignore this email or contact your administrator.\n\n"
         f"- Attendance Studio 2.0 Security Team"
     )
@@ -124,17 +175,18 @@ def send_otp_email(to_email: str, otp_code: str, purpose: str, user_name: str, r
       <div style="text-align: center; padding: 16px; background: #1e293b; border: 1px solid #334155; border-radius: 10px; font-size: 32px; letter-spacing: 8px; font-weight: 700; color: #38bdf8;">
         {otp_code}
       </div>
+      {fallback_note_html}
       <p style="margin: 18px 0 0; font-size: 12px; color: #94a3b8;">
         This OTP expires in <strong>{Config.OTP_EXPIRY_MINUTES} minutes</strong>. Never share this code with anyone.
       </p>
     </div>
     """
 
-    ok, err = email_service.send_email(to_email, subject, plain_body, html_body=html_body)
+    ok, err = email_service.send_email(target_email, subject, plain_body, html_body=html_body)
     if ok:
-        return True, "email"
-    print(f"[OTP Email Error] Failed to send OTP to {to_email}: {err}")
-    return False, "demo" if Config.OTP_DEMO_MODE else "failed"
+        return True, "email", target_email, used_fallback
+    print(f"[OTP Email Error] Failed to send OTP to {target_email}: {err}")
+    return False, ("demo" if Config.OTP_DEMO_MODE else "failed"), target_email, used_fallback
 
 
 def send_otp_sms(to_phone: str, otp_code: str, purpose: str, user_name: str, role: str) -> tuple[bool, str]:
@@ -152,13 +204,13 @@ def send_otp_sms(to_phone: str, otp_code: str, purpose: str, user_name: str, rol
     return False, "demo" if Config.OTP_DEMO_MODE else "failed"
 
 
-def _dispatch_otp(channel: str, email: str, phone: str, otp_code: str, purpose: str, full_name: str, role: str) -> tuple[bool, str, str]:
-    """Dispatches OTP via resolved channel. Returns (sent_live, delivery_channel, masked_target)."""
+def _dispatch_otp(channel: str, email: str, phone: str, otp_code: str, purpose: str, full_name: str, role: str) -> tuple[bool, str, str, bool]:
+    """Dispatches OTP via resolved channel. Returns (sent_live, delivery_channel, masked_target, used_fallback)."""
     if channel == "sms":
         sent_live, delivery = send_otp_sms(phone, otp_code, purpose, full_name, role)
-        return sent_live, delivery, mask_phone(phone)
-    sent_live, delivery = send_otp_email(email, otp_code, purpose, full_name, role)
-    return sent_live, delivery, mask_email(email)
+        return sent_live, delivery, mask_phone(phone), False
+    sent_live, delivery, used_email, used_fallback = send_otp_email(email, otp_code, purpose, full_name, role)
+    return sent_live, delivery, mask_email(used_email), used_fallback
 
 
 class OTPService:
@@ -191,7 +243,7 @@ class OTPService:
         otp_hash = _hash_otp(otp_code, otp_salt)
         challenge_id = secrets.token_urlsafe(24)
 
-        sent_live, delivery_channel, masked_target = _dispatch_otp(
+        sent_live, delivery_channel, masked_target, used_fallback = _dispatch_otp(
             resolved_channel, email, phone, otp_code, purpose, full_name, role
         )
         if delivery_channel == "failed":
@@ -234,7 +286,7 @@ class OTPService:
         if not sent_live:
             print(f"[OTP DEMO] purpose={purpose} channel={resolved_channel} user={username} ({role}) OTP={otp_code} (expires in {Config.OTP_EXPIRY_MINUTES}m)")
 
-        masked_em = mask_email(email) if email else None
+        masked_em = masked_target if resolved_channel == "email" else (mask_email(email) if email else None)
         masked_ph = mask_phone(phone) if phone else None
         channel_label = "Phone (SMS)" if resolved_channel == "sms" else "Email"
 
@@ -242,11 +294,16 @@ class OTPService:
             "OTP_SENT",
             user_id=user_id,
             username=username,
-            details=f"Issued {purpose} OTP via {resolved_channel}/{delivery_channel} to {masked_target}",
+            details=f"Issued {purpose} OTP via {resolved_channel}/{delivery_channel} to {masked_target}{' (admin fallback)' if used_fallback else ''}",
             ip_address=ip_address,
         )
 
         demo_reason = "SMS gateway not configured" if resolved_channel == "sms" else "SMTP email not configured"
+        fallback_msg = (
+            f"A 6-digit OTP has been sent to the admin/SMTP inbox ({masked_target}) because '{email}' is a placeholder address."
+            if (sent_live and used_fallback)
+            else f"A 6-digit OTP has been sent via {channel_label} to {masked_target}."
+        )
         resp = {
             "success": True,
             "challenge_id": challenge_id,
@@ -256,6 +313,7 @@ class OTPService:
             "channel": resolved_channel,
             "channel_label": channel_label,
             "delivery_channel": delivery_channel,
+            "used_fallback_inbox": used_fallback,
             "masked_email": masked_em,
             "masked_phone": masked_ph,
             "masked_contact": masked_target,
@@ -266,7 +324,7 @@ class OTPService:
             "expires_in": ttl_seconds,
             "resend_cooldown": Config.OTP_RESEND_COOLDOWN_SECONDS,
             "message": (
-                f"A 6-digit OTP has been sent via {channel_label} to {masked_target}."
+                fallback_msg
                 if sent_live
                 else f"Demo mode active ({demo_reason}). Use the 6-digit {channel_label} OTP below to verify ({get_role_label(role)})."
             ),
@@ -330,7 +388,7 @@ class OTPService:
         otp_salt = secrets.token_hex(16)
         otp_hash = _hash_otp(otp_code, otp_salt)
 
-        sent_live, delivery_channel, masked_target = _dispatch_otp(
+        sent_live, delivery_channel, masked_target, used_fallback = _dispatch_otp(
             resolved_channel, email, phone, otp_code, purpose, full_name, role
         )
         if delivery_channel == "failed":
@@ -368,7 +426,8 @@ class OTPService:
             "channel": resolved_channel,
             "channel_label": channel_label,
             "delivery_channel": delivery_channel,
-            "masked_email": mask_email(email) if email else None,
+            "used_fallback_inbox": used_fallback,
+            "masked_email": masked_target if resolved_channel == "email" else (mask_email(email) if email else None),
             "masked_phone": mask_phone(phone) if phone else None,
             "masked_contact": masked_target,
             "available_channels": {

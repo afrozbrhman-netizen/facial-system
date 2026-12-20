@@ -705,5 +705,35 @@ class TestAttendanceSystem(unittest.TestCase):
         ):
             self.assertIn(f"CREATE TABLE IF NOT EXISTS {tbl}", schema_txt)
 
+    def test_13_placeholder_email_otp_fallback(self):
+        """Ensure placeholder emails like admin@attendance.studio route OTP to configured admin/SMTP inbox."""
+        from unittest.mock import patch
+        from backend.services.otp_service import send_otp_email
+
+        captured = {}
+
+        def fake_send(to_email, subject, plain_body, html_body=None, attachments=None):
+            captured["to"] = to_email
+            captured["subject"] = subject
+            captured["body"] = plain_body
+            return True, "sent"
+
+        fake_cfg = {"configured": True, "smtp_user": "realadmin@gmail.com"}
+        with patch("backend.services.otp_service.email_service.get_effective_config", return_value=fake_cfg), \
+             patch("backend.services.otp_service.email_service.send_email", side_effect=fake_send):
+            sent, ch, used_email, used_fb = send_otp_email("admin@attendance.studio", "123456", "login", "admin", "admin")
+            self.assertTrue(sent)
+            self.assertEqual(ch, "email")
+            self.assertEqual(used_email, "realadmin@gmail.com")
+            self.assertTrue(used_fb)
+            self.assertEqual(captured["to"], "realadmin@gmail.com")
+            self.assertIn("placeholder", captured["body"])
+
+            # Real user email must NOT be redirected
+            sent2, _, used_email2, used_fb2 = send_otp_email("student.real@gmail.com", "654321", "login", "Real Student", "student_employee")
+            self.assertTrue(sent2)
+            self.assertEqual(used_email2, "student.real@gmail.com")
+            self.assertFalse(used_fb2)
+
 if __name__ == "__main__":
     unittest.main()
