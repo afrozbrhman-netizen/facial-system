@@ -61,7 +61,8 @@ class Config:
     # Falls back automatically to active SMTP_USER (from DB or env) when left unset.
     ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "").strip()
 
-    # SMS Gateway Configuration (Twilio REST API - optional)
+    # SMS Gateway Configuration (Fast2SMS India HTTPS API or Twilio REST API - optional)
+    FAST2SMS_API_KEY = os.environ.get("FAST2SMS_API_KEY", "").strip()
     TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
     TWILIO_AUTH_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
     TWILIO_FROM_NUMBER = os.environ.get("TWILIO_FROM_NUMBER", "").strip()

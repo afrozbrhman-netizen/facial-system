@@ -775,5 +775,59 @@ class TestAttendanceSystem(unittest.TestCase):
             req = mock_open.call_args[0][0]
             self.assertEqual(req.full_url, "https://api.resend.com/emails")
 
+    def test_15_fast2sms_and_twilio_error_diagnostics(self):
+        """Verify Fast2SMS India HTTPS dispatch, 10-digit normalization, and clear Twilio error messages."""
+        import io
+        import json
+        import urllib.error
+        from unittest.mock import patch, MagicMock
+        from backend.core.config import Config
+        from backend.services.sms_service import sms_service, indian_10_digit_phone
+
+        # 1. Phone normalization for Fast2SMS
+        self.assertEqual(indian_10_digit_phone("+918317436217"), "8317436217")
+        self.assertEqual(indian_10_digit_phone("91 83174-36217"), "8317436217")
+        self.assertEqual(indian_10_digit_phone("08317436217"), "8317436217")
+        self.assertEqual(indian_10_digit_phone("8317436217"), "8317436217")
+        self.assertEqual(indian_10_digit_phone("+17372508034"), "")
+
+        # 2. Fast2SMS success path (takes precedence over Twilio when set)
+        fake_resp = MagicMock()
+        fake_resp.status = 200
+        fake_resp.read.return_value = json.dumps({"return": True, "request_id": "req123", "message": ["SMS sent successfully."]}).encode("utf-8")
+        fake_resp.__enter__.return_value = fake_resp
+        fake_resp.__exit__.return_value = False
+        with patch.object(Config, "FAST2SMS_API_KEY", "f2s-test-key"), \
+             patch("backend.services.sms_service.urllib.request.urlopen", return_value=fake_resp) as mock_open:
+            cfg = sms_service.get_effective_config()
+            self.assertEqual(cfg["provider"], "fast2sms")
+            ok, msg = sms_service.send_sms("+918317436217", "Your OTP is 123456")
+            self.assertTrue(ok)
+            self.assertEqual(msg, "sent")
+            req = mock_open.call_args[0][0]
+            self.assertEqual(req.full_url, "https://www.fast2sms.com/dev/bulkV2")
+            self.assertEqual(req.headers.get("Authorization"), "f2s-test-key")
+            body_json = json.loads(req.data.decode("utf-8"))
+            self.assertEqual(body_json["route"], "q")
+            self.assertEqual(body_json["numbers"], "8317436217")
+
+            # Reject non-Indian number cleanly
+            ok_bad, msg_bad = sms_service.send_sms("+17372508034", "Hi")
+            self.assertFalse(ok_bad)
+            self.assertIn("10-digit Indian", msg_bad)
+
+        # 3. Twilio HTTP 400 JSON error parsing
+        err_payload = json.dumps({"code": 572006, "message": "Invalid template name."}).encode("utf-8")
+        http_err = urllib.error.HTTPError("https://api.twilio.com", 400, "Bad Request", {}, io.BytesIO(err_payload))
+        with patch.object(Config, "FAST2SMS_API_KEY", ""), \
+             patch.object(Config, "TWILIO_ACCOUNT_SID", "AC123"), \
+             patch.object(Config, "TWILIO_AUTH_TOKEN", "tok"), \
+             patch.object(Config, "TWILIO_FROM_NUMBER", "+17372508034"), \
+             patch("backend.services.sms_service.urllib.request.urlopen", side_effect=http_err):
+            ok_tw, msg_tw = sms_service.send_sms("+918317436217", "Hi")
+            self.assertFalse(ok_tw)
+            self.assertIn("572006", msg_tw)
+            self.assertIn("Invalid template name", msg_tw)
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 import base64
 import datetime
+import json
 import re
 import urllib.error
 import urllib.parse
@@ -31,6 +32,18 @@ def is_valid_phone(phone: str) -> bool:
     return 10 <= len(digits) <= 15
 
 
+def indian_10_digit_phone(phone: str) -> str:
+    """Extracts a 10-digit Indian mobile number for Fast2SMS (strips +91 / 91 / leading 0)."""
+    digits = phone_digits(phone)
+    if len(digits) == 10:
+        return digits
+    if len(digits) == 12 and digits.startswith("91"):
+        return digits[2:]
+    if len(digits) == 11 and digits.startswith("0"):
+        return digits[1:]
+    return ""
+
+
 def phones_match(a: str, b: str) -> bool:
     da, db_digits = phone_digits(a), phone_digits(b)
     if not da or not db_digits:
@@ -57,10 +70,21 @@ def mask_phone(phone: str) -> str:
 
 
 class SmsService:
-    """Central SMS OTP gateway (Twilio REST API via stdlib urllib; DB overrides env vars)."""
+    """Central SMS OTP & alert gateway (Fast2SMS HTTPS API for India, or Twilio REST API via stdlib urllib)."""
 
     @staticmethod
     def get_effective_config() -> dict:
+        if Config.FAST2SMS_API_KEY:
+            return {
+                "configured": True,
+                "source": "fast2sms_api",
+                "provider": "fast2sms",
+                "account_sid": "",
+                "auth_token": "",
+                "from_number": "Fast2SMS (Quick SMS)",
+                "enabled": True,
+            }
+
         row = None
         try:
             with db.get_connection() as conn:
@@ -112,7 +136,7 @@ class SmsService:
     @staticmethod
     def get_public_status() -> dict:
         cfg = SmsService.get_effective_config()
-        has_token = bool(Config.TWILIO_AUTH_TOKEN)
+        has_token = bool(Config.TWILIO_AUTH_TOKEN or Config.FAST2SMS_API_KEY)
         try:
             with db.get_connection() as conn:
                 cur = conn.cursor()
@@ -179,14 +203,59 @@ class SmsService:
         }
 
     @staticmethod
-    def send_sms(to_phone: str, body: str) -> tuple[bool, str]:
-        cfg = SmsService.get_effective_config()
-        if not cfg["configured"]:
-            return False, "SMS gateway is not configured or enabled."
-        norm_to = normalize_phone(to_phone)
-        if not is_valid_phone(norm_to):
-            return False, "Invalid recipient phone number."
+    def _send_via_fast2sms(to_phone: str, body: str) -> tuple[bool, str]:
+        num10 = indian_10_digit_phone(to_phone)
+        if not num10:
+            return False, "Fast2SMS requires a valid 10-digit Indian mobile number (with or without +91)."
 
+        url = "https://www.fast2sms.com/dev/bulkV2"
+        payload = json.dumps({
+            "route": "q",
+            "message": body,
+            "numbers": num10,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            method="POST",
+            headers={
+                "authorization": Config.FAST2SMS_API_KEY,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw = resp.read().decode("utf-8", errors="ignore")
+                try:
+                    data = json.loads(raw) if raw else {}
+                except Exception:
+                    data = {}
+                if 200 <= resp.status < 300 and data.get("return") is True:
+                    return True, "sent"
+                msg = data.get("message")
+                if isinstance(msg, list):
+                    msg = " ".join(str(x) for x in msg)
+                return False, f"Fast2SMS error: {msg or f'HTTP {resp.status}'}"
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="ignore")
+            print(f"[SmsService] Fast2SMS error {exc.code}: {err_body}")
+            try:
+                err_json = json.loads(err_body)
+                msg = err_json.get("message")
+                if isinstance(msg, list):
+                    msg = " ".join(str(x) for x in msg)
+                if msg:
+                    return False, f"Fast2SMS error (HTTP {exc.code}): {msg}"
+            except Exception:
+                pass
+            return False, f"Fast2SMS HTTP {exc.code}"
+        except Exception as exc:
+            print(f"[SmsService] Fast2SMS send error: {exc}")
+            return False, f"Fast2SMS error: {type(exc).__name__}"
+
+    @staticmethod
+    def _send_via_twilio(cfg: dict, norm_to: str, body: str) -> tuple[bool, str]:
         url = f"https://api.twilio.com/2010-04-01/Accounts/{cfg['account_sid']}/Messages.json"
         payload = urllib.parse.urlencode({
             "To": norm_to,
@@ -213,10 +282,31 @@ class SmsService:
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="ignore")
             print(f"[SmsService] Twilio error {exc.code}: {err_body}")
+            try:
+                err_json = json.loads(err_body)
+                code = err_json.get("code")
+                msg = err_json.get("message", "")
+                if msg:
+                    code_txt = f" ({code})" if code is not None else ""
+                    return False, f"Twilio HTTP {exc.code}{code_txt}: {msg}"
+            except Exception:
+                pass
             return False, f"Twilio HTTP {exc.code}"
         except Exception as exc:
             print(f"[SmsService] SMS send error: {exc}")
             return False, str(exc)
+
+    @staticmethod
+    def send_sms(to_phone: str, body: str) -> tuple[bool, str]:
+        cfg = SmsService.get_effective_config()
+        if not cfg["configured"]:
+            return False, "SMS gateway is not configured or enabled."
+        norm_to = normalize_phone(to_phone)
+        if not is_valid_phone(norm_to):
+            return False, "Invalid recipient phone number."
+        if cfg.get("provider") == "fast2sms":
+            return SmsService._send_via_fast2sms(norm_to, body)
+        return SmsService._send_via_twilio(cfg, norm_to, body)
 
 
 sms_service = SmsService()
