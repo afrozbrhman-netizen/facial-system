@@ -721,7 +721,7 @@ class TestAttendanceSystem(unittest.TestCase):
         fake_cfg = {"configured": True, "smtp_user": "realadmin@gmail.com"}
         with patch("backend.services.otp_service.email_service.get_effective_config", return_value=fake_cfg), \
              patch("backend.services.otp_service.email_service.send_email", side_effect=fake_send):
-            sent, ch, used_email, used_fb = send_otp_email("admin@attendance.studio", "123456", "login", "admin", "admin")
+            sent, ch, used_email, used_fb, _ = send_otp_email("admin@attendance.studio", "123456", "login", "admin", "admin")
             self.assertTrue(sent)
             self.assertEqual(ch, "email")
             self.assertEqual(used_email, "realadmin@gmail.com")
@@ -730,10 +730,50 @@ class TestAttendanceSystem(unittest.TestCase):
             self.assertIn("placeholder", captured["body"])
 
             # Real user email must NOT be redirected
-            sent2, _, used_email2, used_fb2 = send_otp_email("student.real@gmail.com", "654321", "login", "Real Student", "student_employee")
+            sent2, _, used_email2, used_fb2, _ = send_otp_email("student.real@gmail.com", "654321", "login", "Real Student", "student_employee")
             self.assertTrue(sent2)
             self.assertEqual(used_email2, "student.real@gmail.com")
             self.assertFalse(used_fb2)
+
+    def test_14_https_email_providers_and_smtp_diagnostics(self):
+        """Verify Brevo/Resend HTTPS API dispatch (for Render Free Tier) and friendly SMTP error diagnostics."""
+        import smtplib
+        import socket
+        from unittest.mock import patch, MagicMock
+        from backend.core.config import Config
+        from backend.services.email_service import email_service, _friendly_smtp_error
+
+        # 1. Friendly diagnostics never leak secrets
+        self.assertIn("App Password", _friendly_smtp_error(smtplib.SMTPAuthenticationError(535, b"Bad credentials")))
+        self.assertIn("Render Free Tier", _friendly_smtp_error(socket.timeout("timed out")))
+
+        # 2. Brevo HTTPS API path
+        fake_resp = MagicMock()
+        fake_resp.status = 201
+        fake_resp.__enter__.return_value = fake_resp
+        fake_resp.__exit__.return_value = False
+        with patch.object(Config, "BREVO_API_KEY", "xkeysib-test"), \
+             patch.object(Config, "RESEND_API_KEY", ""), \
+             patch.object(Config, "SMTP_USER", "owner@gmail.com"), \
+             patch("backend.services.email_service.urllib.request.urlopen", return_value=fake_resp) as mock_open:
+            cfg = email_service.get_effective_config()
+            self.assertEqual(cfg["source"], "brevo_api")
+            ok, msg = email_service.send_email("to@gmail.com", "Test", "Hello")
+            self.assertTrue(ok)
+            self.assertEqual(msg, "sent")
+            req = mock_open.call_args[0][0]
+            self.assertEqual(req.full_url, "https://api.brevo.com/v3/smtp/email")
+
+        # 3. Resend HTTPS API path
+        with patch.object(Config, "BREVO_API_KEY", ""), \
+             patch.object(Config, "RESEND_API_KEY", "re_test_key"), \
+             patch("backend.services.email_service.urllib.request.urlopen", return_value=fake_resp) as mock_open:
+            cfg = email_service.get_effective_config()
+            self.assertEqual(cfg["source"], "resend_api")
+            ok, msg = email_service.send_email("to@gmail.com", "Test", "Hello")
+            self.assertTrue(ok)
+            req = mock_open.call_args[0][0]
+            self.assertEqual(req.full_url, "https://api.resend.com/emails")
 
 if __name__ == "__main__":
     unittest.main()

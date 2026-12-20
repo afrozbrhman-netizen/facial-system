@@ -51,7 +51,10 @@ class Config:
         or ""
     ).strip()
     SMTP_USE_TLS = (os.environ.get("SMTP_USE_TLS") or os.environ.get("MAIL_USE_TLS") or "true").strip().lower() in ("1", "true", "yes")
-    _smtp_configured = bool(SMTP_HOST and SMTP_USER and SMTP_PASSWORD)
+    # HTTPS Email APIs (Port 443 - works on Render Free Tier where outbound SMTP ports 25/465/587 are blocked!)
+    BREVO_API_KEY = os.environ.get("BREVO_API_KEY", "").strip()
+    RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "").strip()
+    _smtp_configured = bool(BREVO_API_KEY or RESEND_API_KEY or (SMTP_HOST and SMTP_USER and SMTP_PASSWORD))
     _otp_demo_env = os.environ.get("OTP_DEMO_MODE", "").strip().lower()
     OTP_DEMO_MODE = (_otp_demo_env in ("1", "true", "yes")) if _otp_demo_env else (not _smtp_configured)
     # Optional inbox override for accounts still using placeholder emails (@attendance.studio, @student.local, etc.)

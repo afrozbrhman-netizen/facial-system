@@ -1,5 +1,10 @@
+import base64
 import datetime
+import json
 import smtplib
+import socket
+import urllib.error
+import urllib.request
 from email import encoders
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
@@ -10,12 +15,71 @@ from backend.models.database import db
 from backend.services.audit_service import audit_service
 
 
+def _friendly_smtp_error(exc: Exception) -> str:
+    """Returns a clear, credential-safe diagnostic message for common SMTP failures."""
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        return (
+            "SMTP authentication failed (Gmail rejected username/password). "
+            "Make sure MAIL_PASSWORD is a 16-letter Google App Password (not your regular Gmail password)."
+        )
+    if isinstance(exc, (socket.timeout, TimeoutError)) or "timed out" in str(exc).lower():
+        return (
+            "SMTP connection timed out — Render Free Tier blocks outbound SMTP ports 25/465/587. "
+            "Use BREVO_API_KEY or RESEND_API_KEY (HTTPS port 443) instead, or set OTP_DEMO_MODE=true temporarily."
+        )
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) in (101, 111, 113, 10013, 10060, 10061):
+        return (
+            "SMTP port blocked or unreachable — Render Free Tier blocks outbound SMTP ports 25/465/587. "
+            "Use BREVO_API_KEY or RESEND_API_KEY (HTTPS port 443) instead, or set OTP_DEMO_MODE=true temporarily."
+        )
+    return f"Email delivery error: {type(exc).__name__}"
+
+
 class EmailService:
-    """Central SMTP configuration and outbound email delivery service (DB overrides env vars)."""
+    """
+    Central outbound email service.
+    Supports:
+    1. Brevo HTTPS API (BREVO_API_KEY) — port 443, works on Render Free Tier (recommended).
+    2. Resend HTTPS API (RESEND_API_KEY) — port 443, works on Render Free Tier.
+    3. Standard SMTP (Admin UI email_config DB row or SMTP_* / MAIL_* env vars).
+    """
 
     @staticmethod
     def get_effective_config() -> dict:
-        """Loads SMTP config from DB if enabled/present, otherwise falls back to env vars."""
+        """Loads effective email delivery configuration (HTTPS API > DB SMTP > Env SMTP)."""
+        sender_fallback = (
+            Config.SMTP_FROM
+            or Config.SMTP_USER
+            or Config.ADMIN_EMAIL
+            or "onboarding@resend.dev"
+        )
+        if Config.BREVO_API_KEY:
+            return {
+                "configured": True,
+                "source": "brevo_api",
+                "provider": "brevo",
+                "smtp_host": "api.brevo.com (HTTPS)",
+                "smtp_port": 443,
+                "smtp_user": Config.SMTP_USER or sender_fallback,
+                "smtp_password": "",
+                "smtp_from": Config.SMTP_FROM or Config.SMTP_USER or sender_fallback,
+                "use_tls": True,
+                "enabled": True,
+            }
+        if Config.RESEND_API_KEY:
+            return {
+                "configured": True,
+                "source": "resend_api",
+                "provider": "resend",
+                "smtp_host": "api.resend.com (HTTPS)",
+                "smtp_port": 443,
+                "smtp_user": Config.SMTP_USER or sender_fallback,
+                "smtp_password": "",
+                "smtp_from": Config.SMTP_FROM or "onboarding@resend.dev",
+                "use_tls": True,
+                "enabled": True,
+            }
+
         row = None
         try:
             with db.get_connection() as conn:
@@ -39,6 +103,7 @@ class EmailService:
                 return {
                     "configured": True,
                     "source": "database",
+                    "provider": "smtp",
                     "smtp_host": host,
                     "smtp_port": port,
                     "smtp_user": user,
@@ -52,6 +117,7 @@ class EmailService:
             return {
                 "configured": True,
                 "source": "environment",
+                "provider": "smtp",
                 "smtp_host": Config.SMTP_HOST,
                 "smtp_port": Config.SMTP_PORT,
                 "smtp_user": Config.SMTP_USER,
@@ -64,6 +130,7 @@ class EmailService:
         return {
             "configured": False,
             "source": "none",
+            "provider": "none",
             "smtp_host": (row or {}).get("smtp_host", "") or Config.SMTP_HOST,
             "smtp_port": int((row or {}).get("smtp_port") or Config.SMTP_PORT or 587),
             "smtp_user": (row or {}).get("smtp_user", "") or Config.SMTP_USER,
@@ -75,7 +142,7 @@ class EmailService:
 
     @staticmethod
     def get_public_status() -> dict:
-        """Returns non-sensitive SMTP configuration status for Admin UI."""
+        """Returns non-sensitive email configuration status for Admin UI."""
         cfg = EmailService.get_effective_config()
         has_db_password = False
         try:
@@ -89,19 +156,20 @@ class EmailService:
         return {
             "configured": cfg["configured"],
             "source": cfg["source"],
+            "provider": cfg.get("provider", "none"),
             "smtp_host": cfg["smtp_host"],
             "smtp_port": cfg["smtp_port"],
             "smtp_user": cfg["smtp_user"],
             "smtp_from": cfg["smtp_from"],
             "use_tls": cfg["use_tls"],
             "enabled": cfg["enabled"],
-            "has_password": has_db_password or bool(Config.SMTP_PASSWORD),
+            "has_password": has_db_password or bool(Config.SMTP_PASSWORD or Config.BREVO_API_KEY or Config.RESEND_API_KEY),
             "otp_demo_mode": (not cfg["configured"]) and Config.OTP_DEMO_MODE,
         }
 
     @staticmethod
     def save_config(data: dict, actor: str = "Admin") -> dict:
-        """Persists SMTP settings into SQLite (keeping existing password if omitted/blank)."""
+        """Persists SMTP settings into SQLite/PostgreSQL (keeping existing password if omitted/blank)."""
         host = str(data.get("smtp_host", "")).strip()
         port = int(data.get("smtp_port") or 587)
         user = str(data.get("smtp_user", "")).strip()
@@ -122,7 +190,9 @@ class EmailService:
             existing = cur.fetchone()
             final_pwd = existing["smtp_password"] if existing else ""
             if new_password is not None and str(new_password) != "":
-                final_pwd = str(new_password)
+                final_pwd = str(new_password).strip()
+                if "gmail.com" in host.lower():
+                    final_pwd = final_pwd.replace(" ", "")
 
             if enabled and not final_pwd:
                 return {"success": False, "message": "SMTP Password (or App Password) is required when enabling SMTP."}
@@ -157,6 +227,87 @@ class EmailService:
         }
 
     @staticmethod
+    def _send_via_brevo(recipients: list, subject: str, plain_body: str, html_body: str, sender: str, attachments: list = None) -> tuple[bool, str]:
+        payload = {
+            "sender": {"email": sender, "name": "Attendance Studio 2.0"},
+            "to": [{"email": r} for r in recipients],
+            "subject": subject,
+            "textContent": plain_body,
+        }
+        if html_body:
+            payload["htmlContent"] = html_body
+        if attachments:
+            payload["attachment"] = [
+                {
+                    "name": att["filename"],
+                    "content": base64.b64encode(att["bytes"]).decode("ascii"),
+                }
+                for att in attachments
+            ]
+        req = urllib.request.Request(
+            "https://api.brevo.com/v3/smtp/email",
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={
+                "api-key": Config.BREVO_API_KEY,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                if 200 <= resp.status < 300:
+                    return True, "sent"
+                return False, f"Brevo API HTTP {resp.status}"
+        except urllib.error.HTTPError as exc:
+            err_txt = exc.read().decode("utf-8", errors="ignore")
+            print(f"[EmailService] Brevo HTTP {exc.code}: {err_txt}")
+            return False, f"Brevo API error (HTTP {exc.code}). Verify BREVO_API_KEY and verified sender email."
+        except Exception as exc:
+            print(f"[EmailService] Brevo error: {exc}")
+            return False, f"Brevo API error: {type(exc).__name__}"
+
+    @staticmethod
+    def _send_via_resend(recipients: list, subject: str, plain_body: str, html_body: str, sender: str, attachments: list = None) -> tuple[bool, str]:
+        payload = {
+            "from": sender,
+            "to": recipients,
+            "subject": subject,
+            "text": plain_body,
+        }
+        if html_body:
+            payload["html"] = html_body
+        if attachments:
+            payload["attachments"] = [
+                {
+                    "filename": att["filename"],
+                    "content": base64.b64encode(att["bytes"]).decode("ascii"),
+                }
+                for att in attachments
+            ]
+        req = urllib.request.Request(
+            "https://api.resend.com/emails",
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {Config.RESEND_API_KEY}",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                if 200 <= resp.status < 300:
+                    return True, "sent"
+                return False, f"Resend API HTTP {resp.status}"
+        except urllib.error.HTTPError as exc:
+            err_txt = exc.read().decode("utf-8", errors="ignore")
+            print(f"[EmailService] Resend HTTP {exc.code}: {err_txt}")
+            return False, f"Resend API error (HTTP {exc.code}). Verify RESEND_API_KEY and sender domain."
+        except Exception as exc:
+            print(f"[EmailService] Resend error: {exc}")
+            return False, f"Resend API error: {type(exc).__name__}"
+
+    @staticmethod
     def send_email(
         to_emails,
         subject: str,
@@ -165,17 +316,26 @@ class EmailService:
         attachments: list = None,
     ) -> tuple[bool, str]:
         """
-        Sends an email using effective SMTP config.
+        Sends an email using Brevo/Resend HTTPS API (port 443) or SMTP fallback.
         attachments: list of dicts {"filename": str, "bytes": bytes, "mime_type": str}
         Returns (success, error_or_status).
         """
         cfg = EmailService.get_effective_config()
         if not cfg["configured"]:
-            return False, "SMTP is not configured or enabled."
+            return False, "Email provider is not configured or enabled."
 
         recipients = [e.strip() for e in ([to_emails] if isinstance(to_emails, str) else list(to_emails)) if e and "@" in e]
         if not recipients:
             return False, "No valid recipient email address provided."
+
+        if cfg["source"] == "brevo_api":
+            return EmailService._send_via_brevo(recipients, subject, plain_body, html_body, cfg["smtp_from"], attachments)
+        if cfg["source"] == "resend_api":
+            return EmailService._send_via_resend(recipients, subject, plain_body, html_body, cfg["smtp_from"], attachments)
+
+        smtp_pwd = cfg["smtp_password"]
+        if "gmail.com" in (cfg["smtp_host"] or "").lower():
+            smtp_pwd = smtp_pwd.replace(" ", "")
 
         try:
             if attachments:
@@ -203,15 +363,15 @@ class EmailService:
             msg["From"] = cfg["smtp_from"]
             msg["To"] = ", ".join(recipients)
 
-            with smtplib.SMTP(cfg["smtp_host"], cfg["smtp_port"], timeout=15) as server:
+            with smtplib.SMTP(cfg["smtp_host"], cfg["smtp_port"], timeout=8) as server:
                 if cfg["use_tls"]:
                     server.starttls()
-                server.login(cfg["smtp_user"], cfg["smtp_password"])
+                server.login(cfg["smtp_user"], smtp_pwd)
                 server.sendmail(cfg["smtp_from"], recipients, msg.as_string())
             return True, "sent"
         except Exception as exc:
             print(f"[EmailService] SMTP error: {exc}")
-            return False, str(exc)
+            return False, _friendly_smtp_error(exc)
 
 
 email_service = EmailService()

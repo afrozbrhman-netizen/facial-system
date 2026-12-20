@@ -125,18 +125,18 @@ def _resolve_email_target(email: str, smtp_cfg: dict) -> tuple[str, bool]:
     return email, False
 
 
-def send_otp_email(to_email: str, otp_code: str, purpose: str, user_name: str, role: str) -> tuple[bool, str, str, bool]:
+def send_otp_email(to_email: str, otp_code: str, purpose: str, user_name: str, role: str) -> tuple[bool, str, str, bool, str]:
     """
-    Sends an OTP code via effective SMTP config (Admin DB settings or env vars).
-    Returns (sent_live, delivery_channel, target_email_used, used_fallback).
+    Sends an OTP code via effective email config (Brevo/Resend HTTPS API or SMTP).
+    Returns (sent_live, delivery_channel, target_email_used, used_fallback, error_detail).
     """
     smtp_cfg = email_service.get_effective_config()
     if not smtp_cfg["configured"]:
-        return False, "demo", to_email, False
+        return False, "demo", to_email, False, ""
 
     target_email, used_fallback = _resolve_email_target(to_email, smtp_cfg)
     if not target_email:
-        return False, "demo", to_email, False
+        return False, "demo", to_email, False, ""
 
     role_label = get_role_label(role)
     action_text = "Sign-In Verification" if purpose == "login" else "Password Reset"
@@ -184,9 +184,9 @@ def send_otp_email(to_email: str, otp_code: str, purpose: str, user_name: str, r
 
     ok, err = email_service.send_email(target_email, subject, plain_body, html_body=html_body)
     if ok:
-        return True, "email", target_email, used_fallback
+        return True, "email", target_email, used_fallback, ""
     print(f"[OTP Email Error] Failed to send OTP to {target_email}: {err}")
-    return False, ("demo" if Config.OTP_DEMO_MODE else "failed"), target_email, used_fallback
+    return False, ("demo" if Config.OTP_DEMO_MODE else "failed"), target_email, used_fallback, err
 
 
 def send_otp_sms(to_phone: str, otp_code: str, purpose: str, user_name: str, role: str) -> tuple[bool, str]:
@@ -204,13 +204,13 @@ def send_otp_sms(to_phone: str, otp_code: str, purpose: str, user_name: str, rol
     return False, "demo" if Config.OTP_DEMO_MODE else "failed"
 
 
-def _dispatch_otp(channel: str, email: str, phone: str, otp_code: str, purpose: str, full_name: str, role: str) -> tuple[bool, str, str, bool]:
-    """Dispatches OTP via resolved channel. Returns (sent_live, delivery_channel, masked_target, used_fallback)."""
+def _dispatch_otp(channel: str, email: str, phone: str, otp_code: str, purpose: str, full_name: str, role: str) -> tuple[bool, str, str, bool, str]:
+    """Dispatches OTP via resolved channel. Returns (sent_live, delivery_channel, masked_target, used_fallback, error_detail)."""
     if channel == "sms":
         sent_live, delivery = send_otp_sms(phone, otp_code, purpose, full_name, role)
-        return sent_live, delivery, mask_phone(phone), False
-    sent_live, delivery, used_email, used_fallback = send_otp_email(email, otp_code, purpose, full_name, role)
-    return sent_live, delivery, mask_email(used_email), used_fallback
+        return sent_live, delivery, mask_phone(phone), False, ""
+    sent_live, delivery, used_email, used_fallback, err_detail = send_otp_email(email, otp_code, purpose, full_name, role)
+    return sent_live, delivery, mask_email(used_email), used_fallback, err_detail
 
 
 class OTPService:
@@ -243,14 +243,14 @@ class OTPService:
         otp_hash = _hash_otp(otp_code, otp_salt)
         challenge_id = secrets.token_urlsafe(24)
 
-        sent_live, delivery_channel, masked_target, used_fallback = _dispatch_otp(
+        sent_live, delivery_channel, masked_target, used_fallback, err_detail = _dispatch_otp(
             resolved_channel, email, phone, otp_code, purpose, full_name, role
         )
         if delivery_channel == "failed":
             label = "SMS" if resolved_channel == "sms" else "email"
             return {
                 "success": False,
-                "message": f"Unable to send OTP via {label} right now. Please try another channel or contact administrator.",
+                "message": err_detail or f"Unable to send OTP via {label} right now. Please try another channel or contact administrator.",
             }
 
         with db.get_connection() as conn:
@@ -388,12 +388,12 @@ class OTPService:
         otp_salt = secrets.token_hex(16)
         otp_hash = _hash_otp(otp_code, otp_salt)
 
-        sent_live, delivery_channel, masked_target, used_fallback = _dispatch_otp(
+        sent_live, delivery_channel, masked_target, used_fallback, err_detail = _dispatch_otp(
             resolved_channel, email, phone, otp_code, purpose, full_name, role
         )
         if delivery_channel == "failed":
             label = "SMS" if resolved_channel == "sms" else "email"
-            return {"success": False, "message": f"Unable to resend OTP via {label} right now. Please try again later."}
+            return {"success": False, "message": err_detail or f"Unable to resend OTP via {label} right now. Please try again later."}
 
         with db.get_connection() as conn:
             cur = conn.cursor()
