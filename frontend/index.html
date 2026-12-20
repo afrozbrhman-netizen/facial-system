@@ -347,9 +347,9 @@
               </div>
             </div>
           </div>
-          <div class="live-badge">
+          <div class="live-badge" title="Biometric AI Online">
             <div class="live-dot"></div>
-            Biometric AI Online
+            <span class="live-badge-text">Biometric AI Online</span>
           </div>
         </div>
       </header>
@@ -609,7 +609,7 @@
           <div class="card">
             <div class="card-header" style="flex-wrap: wrap; gap: 14px;">
               <h3 class="card-title">Attendance History Logs</h3>
-              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <div class="mobile-scroll-strip" style="display: flex; gap: 8px; flex-wrap: wrap;">
                 <button class="btn btn-secondary btn-sm" id="btn-export-excel">Export Excel (.xlsx)</button>
                 <button class="btn btn-secondary btn-sm" id="btn-export-csv">Export CSV</button>
                 <button class="btn btn-secondary btn-sm" id="btn-export-print">Print / PDF</button>
@@ -671,7 +671,7 @@
             <p style="font-size: 13.5px; color: var(--text-muted); margin-bottom: 18px;">
               Generate and export comprehensive reports for administrative audits, monthly reviews, and parent/management notifications.
             </p>
-            <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+            <div class="mobile-scroll-strip" style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
               <button class="btn btn-secondary" onclick="Records.downloadExport('excel')">
                 Full Log (Excel)
               </button>
@@ -691,7 +691,7 @@
                 Send Low-Attendance Alerts
               </button>
             </div>
-            <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border);">
+            <div class="email-report-row" style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border);">
               <input type="text" id="email-report-recipients" class="form-control" placeholder="Email report to (comma-separated emails)" style="flex: 1; min-width: 240px;">
               <select id="email-report-format" class="form-control" style="width: 120px;">
                 <option value="pdf">PDF</option>
@@ -706,7 +706,7 @@
           <div class="card" style="margin-bottom: 24px;">
             <div class="card-header" style="flex-wrap: wrap; gap: 10px;">
               <h3 class="card-title">Monthly Attendance Calendar Heatmap</h3>
-              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <div class="cal-filter-row" style="display: flex; gap: 8px; flex-wrap: wrap;">
                 <input type="month" id="report-cal-month" class="form-control" style="width: 165px;">
                 <input type="text" id="report-cal-emp" class="form-control" placeholder="Student ID (optional)" style="width: 170px;">
                 <button class="btn btn-secondary btn-sm" onclick="Features.loadReportCalendar()">Load</button>
@@ -925,7 +925,7 @@
                   <input type="checkbox" id="smtp-use-tls" checked>
                   <span>Use TLS Encryption</span>
                 </label>
-                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <div class="cal-filter-row" style="display: flex; gap: 8px; flex-wrap: wrap;">
                   <button type="submit" class="btn btn-primary btn-sm">Save SMTP Settings</button>
                   <input type="email" id="smtp-test-email" class="form-control" placeholder="Test recipient email" style="flex: 1; min-width: 170px;">
                   <button type="button" class="btn btn-secondary btn-sm" onclick="Features.testSmtpEmail()">Send Test</button>
@@ -966,7 +966,7 @@
                   <input type="text" id="sms-from-number" class="form-control" placeholder="+1234567890">
                 </div>
               </div>
-              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <div class="cal-filter-row" style="display: flex; gap: 8px; flex-wrap: wrap;">
                 <button type="submit" class="btn btn-primary btn-sm">Save SMS Settings</button>
                 <input type="tel" id="sms-test-phone" class="form-control" placeholder="Test phone e.g. +919876543210" style="flex: 1; min-width: 200px;">
                 <button type="button" class="btn btn-secondary btn-sm" onclick="Features.testSms()">Send Test SMS</button>
@@ -1209,6 +1209,32 @@
 
       </main>
     </div>
+
+    <!-- MOBILE BOTTOM NAVIGATION BAR (Instagram-style App Shell) -->
+    <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="Quick Navigation">
+      <button type="button" class="bottom-nav-item active" data-tab="dashboard" data-permission="admin,teacher_hr,faculty,teacher,hr" aria-label="Home">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.5L12 3l9 6.5V20a1 1 0 01-1 1h-5.5v-6h-5v6H4a1 1 0 01-1-1V9.5z"/></svg>
+        <span>Home</span>
+      </button>
+      <button type="button" class="bottom-nav-item bottom-nav-scan" data-tab="scanner" data-permission="admin,teacher_hr,faculty,teacher,hr" aria-label="Scan">
+        <span class="scan-pill">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg>
+        </span>
+        <span>Scan</span>
+      </button>
+      <button type="button" class="bottom-nav-item" data-tab="records" data-permission="admin,teacher_hr,student_employee,faculty,teacher,hr" aria-label="Logs">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+        <span>Logs</span>
+      </button>
+      <button type="button" class="bottom-nav-item" data-tab="leaves" data-permission="admin,teacher_hr,student_employee,faculty,teacher,hr" aria-label="Calendar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+        <span>Leaves</span>
+      </button>
+      <button type="button" class="bottom-nav-item" data-tab="profile" data-permission="admin,teacher_hr,student_employee,faculty,teacher,hr" aria-label="Profile">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        <span>Profile</span>
+      </button>
+    </nav>
   </div>
 
   <!-- =========================================================================

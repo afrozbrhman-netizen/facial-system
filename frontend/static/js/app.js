@@ -90,7 +90,7 @@ const App = {
   },
 
   bindNavigation() {
-    document.querySelectorAll(".nav-item[data-tab]").forEach(link => {
+    document.querySelectorAll(".nav-item[data-tab], .bottom-nav-item[data-tab]").forEach(link => {
       link.addEventListener("click", (e) => {
         e.preventDefault();
         const tab = link.dataset.tab;
@@ -110,14 +110,26 @@ const App = {
       if (sidebarBackdrop) sidebarBackdrop.classList.remove("active");
     }
 
-    // Update active state in nav
-    document.querySelectorAll(".nav-item").forEach(el => {
+    // Update active state in sidebar nav AND mobile bottom nav
+    document.querySelectorAll(".nav-item, .bottom-nav-item").forEach(el => {
       if (el.dataset.tab === tabName) {
         el.classList.add("active");
       } else {
         el.classList.remove("active");
       }
     });
+
+    // Subtle indicator on mobile menu icon when viewing a drawer-only tab
+    const menuBtn = document.getElementById("btn-mobile-menu");
+    if (menuBtn) {
+      const bottomTabs = new Set(["dashboard", "scanner", "records", "leaves", "profile"]);
+      menuBtn.classList.toggle("has-active-tab", !bottomTabs.has(tabName));
+    }
+
+    // Scroll cleanly to top on phone tab switch (native app feel)
+    if (window.innerWidth <= 768) {
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
 
     // Update active tab pane
     document.querySelectorAll(".tab-pane").forEach(pane => {
