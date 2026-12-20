@@ -595,6 +595,27 @@ const Features = {
     await this.renderCalendar("profile-cal-container", month, "");
   },
 
+  _getHijriParts(year, monthIndex, day) {
+    const dt = new Date(Date.UTC(year, monthIndex, day, 12, 0, 0));
+    try {
+      const fmt = new Intl.DateTimeFormat("en-u-ca-islamic-umalqura", {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+        timeZone: "UTC",
+      });
+      const parts = fmt.formatToParts(dt);
+      const get = (t) => (parts.find((p) => p.type === t) || {}).value || "";
+      return {
+        day: get("day"),
+        month: get("month").toUpperCase(),
+        year: get("year").replace(/\D/g, ""),
+      };
+    } catch {
+      return { day: "", month: "", year: "" };
+    }
+  },
+
   async renderCalendar(containerId, month, employeeCode) {
     const container = document.getElementById(containerId);
     if (!container) return;
@@ -605,17 +626,103 @@ const Features = {
       const res = await API.request(`/api/reports/calendar?${qs.toString()}`);
       if (!res.success || !res.calendar) return;
       const cal = res.calendar;
-      const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-      const blanks = Array(cal.first_weekday).fill(`<div class="cal-cell cal-empty"></div>`).join("");
-      const cells = cal.days.map((d) => `
-        <div class="cal-cell cal-${d.status}" title="${this.escapeHtml(d.date + (d.note ? " — " + d.note : " — " + d.status))}">
-          <span class="cal-day-num">${d.day}</span>
-        </div>
-      `).join("");
+      const [yStr, mStr] = (cal.month || "").split("-");
+      const year = parseInt(yStr, 10) || new Date().getFullYear();
+      const monthNum = parseInt(mStr, 10) || (new Date().getMonth() + 1);
+      const monthIndex = monthNum - 1;
+      const monthName = new Date(year, monthIndex, 1)
+        .toLocaleString("en-US", { month: "long" })
+        .toUpperCase();
+
+      // Convert days list into lookup by day number
+      const totalDays = new Date(year, monthNum, 0).getDate();
+      const dayMap = {};
+      (cal.days || []).forEach((d) => { dayMap[d.day] = d; });
+
+      // Compute Sunday=0..Saturday=6 grid transposed into rows (weekdays) x cols (weeks)
+      const firstSunOffset = new Date(year, monthIndex, 1).getDay(); // 0=Sun..6=Sat
+      const numWeeks = Math.ceil((firstSunOffset + totalDays) / 7);
+      const weekdayLabels = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+
+      // Collect Hijri months & years spanning this Gregorian month
+      const hijriMonths = [];
+      const hijriYears = [];
+      for (let d = 1; d <= totalDays; d++) {
+        const hp = this._getHijriParts(year, monthIndex, d);
+        if (hp.month && !hijriMonths.includes(hp.month)) hijriMonths.push(hp.month);
+        if (hp.year && !hijriYears.includes(hp.year)) hijriYears.push(hp.year);
+      }
+      const hijriMonthHtml = hijriMonths.map((m) => `<div>${this.escapeHtml(m)}</div>`).join("");
+      const hijriYearLabel = hijriYears.length ? `${hijriYears.join("/") }H` : "";
+
+      // Track today for subtle highlight
+      const now = new Date();
+      const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+
+      // Build transposed rows (SUN..SAT)
+      const rowsHtml = weekdayLabels.map((label, wd) => {
+        const isSun = wd === 0;
+        const isSat = wd === 6;
+        let satCount = 0;
+
+        const cellsHtml = Array.from({ length: numWeeks }, (_, w) => {
+          const dayNum = w * 7 + wd - firstSunOffset + 1;
+          if (dayNum < 1 || dayNum > totalDays) {
+            return `<td class="wall-cal-cell wall-cal-empty"></td>`;
+          }
+          if (isSat) satCount += 1;
+
+          const d = dayMap[dayNum] || { day: dayNum, date: `${year}-${String(monthNum).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`, status: "future", note: "" };
+          const hp = this._getHijriParts(year, monthIndex, dayNum);
+          const isHoliday = d.status === "holiday";
+          const isToday = d.date === todayKey;
+
+          // Auto-label 2nd & 4th Saturdays like Indian college wall calendars
+          let subLabel = "";
+          if (d.note) {
+            subLabel = d.note;
+          } else if (isSat && satCount === 2) {
+            subLabel = "2nd SATURDAY";
+          } else if (isSat && satCount === 4) {
+            subLabel = "4th SATURDAY";
+          }
+
+          const statusCls = ["present", "late", "absent", "leave", "holiday"].includes(d.status)
+            ? ` wall-status-${d.status}`
+            : "";
+          const cls = `wall-cal-cell${isSun ? " wall-sun" : ""}${isHoliday ? " wall-holiday" : ""}${isToday ? " wall-today" : ""}${statusCls}`;
+          const hijriTip = hp.day ? ` (${hp.day} ${hp.month} ${hp.year}H)` : "";
+          const tip = `${d.date}${hijriTip} — ${d.note || d.status}`;
+          const statusDot = ["present", "late", "absent", "leave", "holiday"].includes(d.status)
+            ? `<span class="wall-dot wall-dot-${d.status}"></span>`
+            : "";
+
+          return `
+            <td class="${cls}" title="${this.escapeHtml(tip)}">
+              <div class="wall-cell-inner">
+                ${statusDot}
+                <div class="wall-date-line">
+                  <span class="wall-day-num">${dayNum}</span>
+                  ${hp.day ? `<span class="wall-hijri-num">${this.escapeHtml(hp.day)}</span>` : ""}
+                </div>
+                ${subLabel ? `<div class="wall-sub-label">${this.escapeHtml(subLabel)}</div>` : ""}
+              </div>
+            </td>
+          `;
+        }).join("");
+
+        return `
+          <tr class="wall-cal-row${isSun ? " wall-row-sun" : ""}">
+            <th class="wall-weekday-cell">${label}</th>
+            ${cellsHtml}
+          </tr>
+        `;
+      }).join("");
+
       const s = cal.summary;
       container.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-          <strong style="font-size:14px;">${this.escapeHtml(cal.month_label)} — ${this.escapeHtml(cal.employee_label)}</strong>
+        <div class="wall-cal-meta">
+          <strong style="font-size:13px;color:var(--text-muted);">${this.escapeHtml(cal.employee_label)}</strong>
           <div class="cal-legend">
             <span class="cal-dot cal-present"></span> Present (${s.present})
             <span class="cal-dot cal-late"></span> Late (${s.late})
@@ -624,8 +731,19 @@ const Features = {
             <span class="cal-dot cal-holiday"></span> Holiday (${s.holiday})
           </div>
         </div>
-        <div class="cal-grid cal-weekdays">${weekdays.map((w) => `<div>${w}</div>`).join("")}</div>
-        <div class="cal-grid">${blanks}${cells}</div>
+        <div class="wall-cal-wrap">
+          <div class="wall-cal">
+            <div class="wall-cal-header">
+              <div class="wall-year">${year}</div>
+              <div class="wall-month-pill">${this.escapeHtml(monthName)}</div>
+              <div class="wall-hijri-months">${hijriMonthHtml}</div>
+              ${hijriYearLabel ? `<div class="wall-hijri-year">${this.escapeHtml(hijriYearLabel)}</div>` : ""}
+            </div>
+            <table class="wall-cal-table" aria-label="${this.escapeHtml(monthName)} ${year} Calendar">
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
       `;
     } catch {
       container.innerHTML = `<div style="color:var(--text-dim);padding:12px;">Unable to load calendar.</div>`;
