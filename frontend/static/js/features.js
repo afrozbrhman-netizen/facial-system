@@ -825,7 +825,10 @@ const Features = {
       body: JSON.stringify({ current_password, new_password })
     });
     if (res.success) {
-      API.showToast("Password changed successfully!", "success");
+      if (res.token) {
+        API.setToken(res.token, API.isRemembered());
+      }
+      API.showToast(res.message || "Password changed successfully!", "success");
       document.getElementById("change-password-form").reset();
     } else {
       API.showToast(res.message || "Failed to change password.", "error");

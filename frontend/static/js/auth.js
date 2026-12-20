@@ -111,7 +111,10 @@ const Auth = {
         this.setButtonLoading(submitBtn, true, "Verifying...");
 
         try {
-          const payload = { username, password, require_otp: true, channel: this.selectedLoginChannel || "auto" };
+          const rememberEl = document.getElementById("login-remember-device");
+          const remember_me = rememberEl ? Boolean(rememberEl.checked) : true;
+          this.pendingRememberMe = remember_me;
+          const payload = { username, password, require_otp: true, channel: this.selectedLoginChannel || "auto", remember_me };
           if (this.selectedLoginRole) payload.role = this.selectedLoginRole;
 
           const res = await API.request("/api/auth/login", {
@@ -150,9 +153,13 @@ const Auth = {
         this.setButtonLoading(btn, true, "Verifying OTP...");
 
         try {
+          const rememberEl = document.getElementById("login-remember-device");
+          const remember_me = typeof this.pendingRememberMe === "boolean"
+            ? this.pendingRememberMe
+            : (rememberEl ? Boolean(rememberEl.checked) : true);
           const res = await API.request("/api/auth/login/verify-otp", {
             method: "POST",
-            body: JSON.stringify({ challenge_id: this.loginChallengeId, otp })
+            body: JSON.stringify({ challenge_id: this.loginChallengeId, otp, remember_me })
           });
 
           if (res.success && res.token) {
@@ -319,21 +326,36 @@ const Auth = {
         try {
           await API.request("/api/auth/logout", { method: "POST" });
         } catch {}
-        API.setToken(null);
-        API.setUser(null);
+        API.clearSession();
         this.currentUser = null;
         this.showLogin();
       });
     }
   },
 
+  async logoutAllDevices() {
+    if (!confirm("Sign out of every phone and browser currently logged into your account?")) return;
+    try {
+      const res = await API.request("/api/auth/logout-all", { method: "POST" });
+      API.clearSession();
+      this.currentUser = null;
+      this.showLogin();
+      this.showSuccess(res.message || "Signed out of all devices.");
+      API.showToast("Signed out of all devices.", "success");
+    } catch (err) {
+      API.showToast(err.message || "Could not sign out all devices.", "error");
+    }
+  },
+
   completeLogin(res) {
-    API.setToken(res.token);
-    API.setUser(res.user);
+    const remember = res.remember_me !== false;
+    API.setToken(res.token, remember);
+    API.setUser(res.user, remember);
     this.currentUser = res.user;
     this.applyUserState(res.user);
     this.hideLogin();
-    API.showToast(`Welcome back, ${res.user.full_name}!`, "success");
+    const daysMsg = remember && res.expires_in_hours ? ` (stays signed in for ${Math.round(res.expires_in_hours / 24)}d)` : "";
+    API.showToast(`Welcome back, ${res.user.full_name}!${daysMsg}`, "success");
     window.dispatchEvent(new CustomEvent("app:ready"));
   },
 

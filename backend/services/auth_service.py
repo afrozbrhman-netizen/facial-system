@@ -58,15 +58,28 @@ class AuthService:
         return None, None
 
     @staticmethod
-    def _issue_login_session(user: dict, ip_address: str = None) -> dict:
-        """Updates last_login, creates access token, writes audit log, and returns session payload."""
+    def _session_ttl_hours(role: str, remember_me: bool) -> int:
+        if not remember_me:
+            return Config.JWT_EXPIRATION_HOURS
+        norm_role = normalize_role(role)
+        if norm_role == "admin":
+            return Config.REMEMBER_ME_DAYS_ADMIN * 24
+        return Config.REMEMBER_ME_DAYS_USER * 24
+
+    @staticmethod
+    def _issue_login_session(user: dict, ip_address: str = None, remember_me: bool = True) -> dict:
+        """Updates last_login, creates revocable access token, writes audit log, and returns session payload."""
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        user_id = user.get("user_id") if "user_id" in user else user["id"]
         with db.get_connection() as conn:
             cur = conn.cursor()
-            cur.execute("UPDATE users SET last_login = ? WHERE id = ?", (now_str, user["id"]))
+            cur.execute("UPDATE users SET last_login = ? WHERE id = ?", (now_str, user_id))
+            cur.execute("SELECT COALESCE(token_version, 1) FROM users WHERE id = ?", (user_id,))
+            tv_row = cur.fetchone()
+            token_version = int(tv_row[0]) if tv_row and tv_row[0] is not None else 1
             conn.commit()
 
-        user_id = user.get("user_id") if "user_id" in user else user["id"]
+        ttl_hours = AuthService._session_ttl_hours(user["role"], remember_me)
         payload = {
             "id": user_id,
             "username": user["username"],
@@ -74,16 +87,26 @@ class AuthService:
             "role": user["role"],
             "employee_id": user["employee_id"],
             "full_name": user["full_name"] or user["username"],
-            "token_type": "access"
+            "token_type": "access",
+            "tv": token_version,
+            "rem": bool(remember_me),
         }
-        token = create_token(payload)
+        token = create_token(payload, expires_in_seconds=ttl_hours * 3600)
 
-        audit_service.log_action("LOGIN_SUCCESS", user_id=user_id, username=user["username"], details="Successful sign-in", ip_address=ip_address)
+        audit_service.log_action(
+            "LOGIN_SUCCESS",
+            user_id=user_id,
+            username=user["username"],
+            details=f"Successful sign-in (remember_me={bool(remember_me)}, ttl={ttl_hours}h)",
+            ip_address=ip_address,
+        )
 
         return {
             "success": True,
             "message": "Login successful.",
             "token": token,
+            "remember_me": bool(remember_me),
+            "expires_in_hours": ttl_hours,
             "user": {
                 "id": user_id,
                 "username": user["username"],
@@ -99,7 +122,7 @@ class AuthService:
         }
 
     @staticmethod
-    def authenticate(username_or_email: str, password: str, ip_address: str = None, role: str = None, require_otp: bool = False, channel: str = "auto") -> dict:
+    def authenticate(username_or_email: str, password: str, ip_address: str = None, role: str = None, require_otp: bool = False, channel: str = "auto", remember_me: bool = True) -> dict:
         """Authenticates via username, email, phone, or ID and optionally issues an Email/SMS OTP challenge."""
         if not username_or_email or not password:
             return {"success": False, "message": "Username/Email/Phone and password are required."}
@@ -162,10 +185,10 @@ class AuthService:
             otp_res["full_name"] = user["full_name"] or user["username"]
             return otp_res
 
-        return AuthService._issue_login_session(user, ip_address=ip_address)
+        return AuthService._issue_login_session(user, ip_address=ip_address, remember_me=remember_me)
 
     @staticmethod
-    def verify_login_otp(challenge_id: str, otp_code: str, ip_address: str = None) -> dict:
+    def verify_login_otp(challenge_id: str, otp_code: str, ip_address: str = None, remember_me: bool = True) -> dict:
         """Verifies a login OTP challenge and completes authentication by issuing a JWT."""
         res = otp_service.verify_challenge(challenge_id, otp_code, purpose="login", consume=True, ip_address=ip_address)
         if not res.get("success"):
@@ -173,7 +196,7 @@ class AuthService:
         user = res["user"]
         user_payload = dict(user)
         user_payload["id"] = user["user_id"]
-        return AuthService._issue_login_session(user_payload, ip_address=ip_address)
+        return AuthService._issue_login_session(user_payload, ip_address=ip_address, remember_me=remember_me)
 
     @staticmethod
     def resend_login_otp(challenge_id: str, ip_address: str = None, channel: str = None) -> dict:
@@ -278,7 +301,10 @@ class AuthService:
                 return {"success": False, "message": "This password reset link/session is no longer valid. Please start again."}
 
             new_hash = hash_password(new_password)
-            cur.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_hash, user_id))
+            cur.execute(
+                "UPDATE users SET password_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?",
+                (new_hash, user_id),
+            )
             cur.execute("UPDATE otp_challenges SET used = 1 WHERE id = ?", (challenge["id"],))
             # Also invalidate any other pending OTPs for this user
             cur.execute("UPDATE otp_challenges SET used = 1 WHERE user_id = ? AND used = 0", (user_id,))
@@ -369,24 +395,85 @@ class AuthService:
         }
 
     @staticmethod
-    def change_password(user_id: int, current_password: str, new_password: str) -> dict:
-        """Changes user password after checking current password."""
+    def change_password(user_id: int, current_password: str, new_password: str, remember_me: bool = True) -> dict:
+        """Changes user password, revokes all older sessions/devices, and returns a fresh token for this device."""
         if not new_password or len(new_password) < 6:
             return {"success": False, "message": "New password must be at least 6 characters long."}
 
         with db.get_connection() as conn:
             cur = conn.cursor()
-            cur.execute("SELECT password_hash, username FROM users WHERE id = ?", (user_id,))
+            cur.execute(
+                """
+                SELECT u.password_hash, u.username, u.email, u.role, u.employee_id,
+                       COALESCE(u.token_version, 1) as token_version, e.full_name
+                FROM users u
+                LEFT JOIN employees e ON u.employee_id = e.id
+                WHERE u.id = ?
+                """,
+                (user_id,),
+            )
             user = cur.fetchone()
             if not user or not verify_password(current_password, user["password_hash"]):
                 return {"success": False, "message": "Current password is incorrect."}
 
             new_hash = hash_password(new_password)
-            cur.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_hash, user_id))
+            new_tv = int(user["token_version"] or 1) + 1
+            cur.execute(
+                "UPDATE users SET password_hash = ?, token_version = ? WHERE id = ?",
+                (new_hash, new_tv, user_id),
+            )
             conn.commit()
 
-        audit_service.log_action("PASSWORD_CHANGED", user_id=user_id, username=user["username"])
-        return {"success": True, "message": "Password updated successfully."}
+        ttl_hours = AuthService._session_ttl_hours(user["role"], remember_me)
+        fresh_token = create_token(
+            {
+                "id": user_id,
+                "username": user["username"],
+                "email": user["email"],
+                "role": user["role"],
+                "employee_id": user["employee_id"],
+                "full_name": user["full_name"] or user["username"],
+                "token_type": "access",
+                "tv": new_tv,
+                "rem": bool(remember_me),
+            },
+            expires_in_seconds=ttl_hours * 3600,
+        )
+
+        audit_service.log_action(
+            "PASSWORD_CHANGED",
+            user_id=user_id,
+            username=user["username"],
+            details="Password updated and older device sessions revoked",
+        )
+        return {
+            "success": True,
+            "message": "Password updated successfully. All other devices have been signed out.",
+            "token": fresh_token,
+            "remember_me": bool(remember_me),
+        }
+
+    @staticmethod
+    def logout_all_devices(user_id: int, username: str = None, ip_address: str = None) -> dict:
+        """Immediately revokes every active JWT token across all phones/browsers for this user."""
+        with db.get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE users SET token_version = COALESCE(token_version, 1) + 1 WHERE id = ?",
+                (user_id,),
+            )
+            conn.commit()
+        audit_service.log_action(
+            "LOGOUT_ALL_DEVICES",
+            user_id=user_id,
+            username=username,
+            details="User revoked all active sessions across devices",
+            ip_address=ip_address,
+        )
+        return {
+            "success": True,
+            "message": "Signed out of all devices. Please sign in again to continue.",
+        }
 
     @staticmethod
     def list_users(limit: int = 100, offset: int = 0) -> list:

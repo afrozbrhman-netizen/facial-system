@@ -58,7 +58,7 @@ def decode_token(token: str) -> dict:
         return None
 
 def get_current_user():
-    """Extracts authenticated user from Authorization header (Bearer <token>)."""
+    """Extracts authenticated user from Authorization header (Bearer <token>) and checks revocation/status."""
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
         token = auth_header[7:].strip()
@@ -67,6 +67,25 @@ def get_current_user():
             return None
         # Reject scoped non-access tokens (e.g. password_reset tokens)
         if payload.get("token_type") not in (None, "access"):
+            return None
+        # Verify account is still active and token_version has not been revoked (password change / logout-all)
+        user_id = payload.get("id")
+        if user_id is None:
+            return None
+        try:
+            from backend.models.database import db
+            with db.get_connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT status, COALESCE(token_version, 1) FROM users WHERE id = ?",
+                    (user_id,),
+                )
+                row = cur.fetchone()
+                if not row or row[0] != "active":
+                    return None
+                if int(payload.get("tv", 1)) != int(row[1] or 1):
+                    return None
+        except Exception:
             return None
         return payload
     return None

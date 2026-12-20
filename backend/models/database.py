@@ -285,6 +285,8 @@ class Database:
                 with self.get_connection() as conn:
                     cur = conn.cursor()
                     cur._cur.execute(schema_sql)
+                    # Safe incremental column migrations for existing PostgreSQL databases (e.g. Neon)
+                    cur._cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER DEFAULT 1")
                     self._seed_defaults(cur)
                     conn.commit()
                 return
@@ -303,6 +305,7 @@ class Database:
                         role TEXT NOT NULL CHECK(role IN ('admin', 'teacher_hr', 'student_employee')),
                         employee_id INTEGER,
                         status TEXT DEFAULT 'active',
+                        token_version INTEGER DEFAULT 1,
                         created_at TEXT NOT NULL,
                         last_login TEXT
                     )
@@ -331,6 +334,7 @@ class Database:
                         joining_date TEXT,
                         profile_photo_path TEXT,
                         status TEXT DEFAULT 'active',
+                        token_version INTEGER DEFAULT 1,
                         created_at TEXT NOT NULL,
                         FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL
                     )
@@ -518,6 +522,8 @@ class Database:
                 user_cols = [c[1] for c in cur.fetchall()]
                 if 'phone' not in user_cols:
                     cur.execute("ALTER TABLE users ADD COLUMN phone TEXT")
+                if 'token_version' not in user_cols:
+                    cur.execute("ALTER TABLE users ADD COLUMN token_version INTEGER DEFAULT 1")
                 cur.execute("""
                     UPDATE users
                     SET phone = (SELECT e.phone FROM employees e WHERE e.id = users.employee_id)

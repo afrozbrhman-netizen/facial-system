@@ -13,6 +13,7 @@ def login():
     role = data.get("role") or None
     require_otp = bool(data.get("require_otp", False))
     channel = data.get("channel") or "auto"
+    remember_me = bool(data.get("remember_me", True))
     ip_addr = request.remote_addr
 
     result = auth_service.authenticate(
@@ -21,7 +22,8 @@ def login():
         ip_address=ip_addr,
         role=role,
         require_otp=require_otp,
-        channel=channel
+        channel=channel,
+        remember_me=remember_me
     )
     status_code = 200 if result.get("success") else 401
     return jsonify(result), status_code
@@ -31,7 +33,13 @@ def verify_login_otp():
     data = request.get_json() or {}
     challenge_id = data.get("challenge_id", "")
     otp = data.get("otp", "")
-    result = auth_service.verify_login_otp(challenge_id, otp, ip_address=request.remote_addr)
+    remember_me = bool(data.get("remember_me", True))
+    result = auth_service.verify_login_otp(
+        challenge_id,
+        otp,
+        ip_address=request.remote_addr,
+        remember_me=remember_me
+    )
     status_code = 200 if result.get("success") else 401
     return jsonify(result), status_code
 
@@ -115,8 +123,9 @@ def change_password():
     data = request.get_json() or {}
     curr_pwd = data.get("current_password", "")
     new_pwd = data.get("new_password", "")
+    remember_me = bool(g.current_user.get("rem", True))
 
-    result = auth_service.change_password(g.current_user["id"], curr_pwd, new_pwd)
+    result = auth_service.change_password(g.current_user["id"], curr_pwd, new_pwd, remember_me=remember_me)
     status_code = 200 if result.get("success") else 400
     return jsonify(result), status_code
 
@@ -156,3 +165,13 @@ def create_user():
 def logout():
     audit_service.log_action("LOGOUT", user_id=g.current_user["id"], username=g.current_user["username"])
     return jsonify({"success": True, "message": "Logged out successfully."})
+
+@auth_bp.route("/logout-all", methods=["POST"])
+@login_required
+def logout_all():
+    result = auth_service.logout_all_devices(
+        g.current_user["id"],
+        username=g.current_user.get("username"),
+        ip_address=request.remote_addr,
+    )
+    return jsonify(result), 200

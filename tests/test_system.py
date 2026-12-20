@@ -829,5 +829,66 @@ class TestAttendanceSystem(unittest.TestCase):
             self.assertIn("572006", msg_tw)
             self.assertIn("Invalid template name", msg_tw)
 
+    def test_16_remember_me_and_token_revocation(self):
+        """Verify 30d/7d trusted-device JWT lifetimes, logout-all revocation, and password-change rotation."""
+        import time
+        from backend.core.security import decode_token
+        from backend.models.database import db
+        from backend.services.auth_service import auth_service
+
+        # 1. Admin remember_me=True -> 7 days (168h); remember_me=False -> 24h
+        adm_rem = self.client.post("/api/auth/login", json={
+            "username": "admin", "password": "Admin@123", "remember_me": True
+        }).get_json()
+        self.assertTrue(adm_rem["success"])
+        self.assertEqual(adm_rem["expires_in_hours"], 7 * 24)
+        p_adm = decode_token(adm_rem["token"])
+        self.assertAlmostEqual(p_adm["exp"] - int(time.time()), 7 * 24 * 3600, delta=15)
+
+        adm_short = self.client.post("/api/auth/login", json={
+            "username": "admin", "password": "Admin@123", "remember_me": False
+        }).get_json()
+        self.assertEqual(adm_short["expires_in_hours"], 24)
+
+        # 2. Student/teacher remember_me=True -> 30 days (720h) using a temporary test student
+        uname = "TEST_REM_99"
+        create_res = auth_service.create_user(uname, "rem99@test.local", "OldPass@123", "student_employee", actor_username="admin")
+        self.assertTrue(create_res["success"])
+        uid = create_res["user_id"]
+        try:
+            st_login = self.client.post("/api/auth/login", json={
+                "username": uname, "password": "OldPass@123", "remember_me": True
+            }).get_json()
+            self.assertTrue(st_login["success"])
+            self.assertEqual(st_login["expires_in_hours"], 30 * 24)
+            tok1 = st_login["token"]
+            h1 = {"Authorization": f"Bearer {tok1}"}
+            self.assertEqual(self.client.get("/api/auth/me", headers=h1).status_code, 200)
+
+            # 3. logout-all immediately invalidates old token (401)
+            r_all = self.client.post("/api/auth/logout-all", headers=h1)
+            self.assertEqual(r_all.status_code, 200)
+            self.assertEqual(self.client.get("/api/auth/me", headers=h1).status_code, 401)
+
+            # 4. Fresh login works; change-password revokes old token & returns valid rotated token
+            tok2 = self.client.post("/api/auth/login", json={
+                "username": uname, "password": "OldPass@123", "remember_me": True
+            }).get_json()["token"]
+            h2 = {"Authorization": f"Bearer {tok2}"}
+            chg = self.client.post("/api/auth/change-password", headers=h2, json={
+                "current_password": "OldPass@123", "new_password": "NewPass@456"
+            }).get_json()
+            self.assertTrue(chg["success"])
+            self.assertTrue(chg.get("token"))
+            # Old token rejected; rotated token accepted
+            self.assertEqual(self.client.get("/api/auth/me", headers=h2).status_code, 401)
+            self.assertEqual(self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {chg['token']}"}).status_code, 200)
+        finally:
+            with db.get_connection() as conn:
+                cur = conn.cursor()
+                cur.execute("DELETE FROM audit_logs WHERE user_id = ?", (uid,))
+                cur.execute("DELETE FROM users WHERE id = ?", (uid,))
+                conn.commit()
+
 if __name__ == "__main__":
     unittest.main()

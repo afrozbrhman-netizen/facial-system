@@ -2,33 +2,55 @@
  * API Wrapper for Enterprise Attendance Management System
  */
 const API = {
-  getToken() {
-    return localStorage.getItem("att_auth_token");
+  isRemembered() {
+    return localStorage.getItem("att_auth_remember") !== "0" && Boolean(localStorage.getItem("att_auth_token"));
   },
 
-  setToken(token) {
+  getToken() {
+    return sessionStorage.getItem("att_auth_token") || localStorage.getItem("att_auth_token");
+  },
+
+  setToken(token, remember = true) {
+    sessionStorage.removeItem("att_auth_token");
+    localStorage.removeItem("att_auth_token");
     if (token) {
-      localStorage.setItem("att_auth_token", token);
+      if (remember) {
+        localStorage.setItem("att_auth_token", token);
+        localStorage.setItem("att_auth_remember", "1");
+      } else {
+        sessionStorage.setItem("att_auth_token", token);
+        localStorage.setItem("att_auth_remember", "0");
+      }
     } else {
-      localStorage.removeItem("att_auth_token");
+      localStorage.removeItem("att_auth_remember");
     }
   },
 
   getUser() {
     try {
-      const u = localStorage.getItem("att_user");
+      const u = sessionStorage.getItem("att_user") || localStorage.getItem("att_user");
       return u ? JSON.parse(u) : null;
     } catch {
       return null;
     }
   },
 
-  setUser(user) {
+  setUser(user, remember = true) {
+    sessionStorage.removeItem("att_user");
+    localStorage.removeItem("att_user");
     if (user) {
-      localStorage.setItem("att_user", JSON.stringify(user));
-    } else {
-      localStorage.removeItem("att_user");
+      const serialized = JSON.stringify(user);
+      if (remember) {
+        localStorage.setItem("att_user", serialized);
+      } else {
+        sessionStorage.setItem("att_user", serialized);
+      }
     }
+  },
+
+  clearSession() {
+    this.setToken(null);
+    this.setUser(null);
   },
 
   async request(endpoint, options = {}) {

@@ -76,6 +76,10 @@
               <button type="button" class="role-chip" data-channel="sms">Phone (SMS)</button>
             </div>
           </div>
+          <label style="display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12.5px; color: var(--text-muted); cursor: pointer;">
+            <input type="checkbox" id="login-remember-device" checked style="width: 16px; height: 16px; accent-color: var(--primary);">
+            <span>Keep me signed in on this device (30 days; 7 days Admin)</span>
+          </label>
           <div class="auth-security-note">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
             <span>Email &amp; Phone OTP verification for Admin, Teacher &amp; Student</span>
@@ -1146,7 +1150,10 @@
                   <label>Confirm New Password</label>
                   <input type="password" id="chg-conf-pwd" class="form-control" required minlength="6" autocomplete="new-password">
                 </div>
-                <button type="submit" class="btn btn-primary">Update Password</button>
+                <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+                  <button type="submit" class="btn btn-primary">Update Password</button>
+                  <button type="button" class="btn btn-secondary" id="btn-logout-all-devices" onclick="Auth.logoutAllDevices()" style="color: #fca5a5;">Sign Out All Devices</button>
+                </div>
               </form>
             </div>
           </div>
