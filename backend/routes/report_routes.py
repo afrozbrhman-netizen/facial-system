@@ -13,6 +13,19 @@ def get_summary():
     data = report_service.get_dashboard_summary()
     return jsonify({"success": True, "summary": data})
 
+@report_bp.route("/my-summary", methods=["GET"])
+@login_required
+def get_my_summary():
+    """Returns personal overall attendance metrics & multi-chart datasets for the logged-in student/user."""
+    user = g.current_user
+    emp_code = user.get("employee_code") or user.get("username")
+    if user.get("role") in ("admin", "teacher_hr") and request.args.get("employee_code"):
+        emp_code = request.args.get("employee_code")
+        data = report_service.get_student_overall_summary(employee_code=emp_code, employee_id=None)
+    else:
+        data = report_service.get_student_overall_summary(employee_code=emp_code, employee_id=user.get("employee_id"))
+    return jsonify({"success": True, "summary": data})
+
 @report_bp.route("/low-attendance", methods=["GET"])
 @teacher_or_admin_required
 def get_low_attendance():

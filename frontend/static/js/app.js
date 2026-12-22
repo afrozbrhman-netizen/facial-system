@@ -146,8 +146,9 @@ const App = {
     });
 
     // Update top header title
+    const isStudent = curRole === "student_employee" || curRole === "student" || curRole === "employee";
     const titles = {
-      dashboard: "Executive Attendance Overview",
+      dashboard: isStudent ? "My Overall Attendance" : "Executive Attendance Overview",
       scanner: "Biometric Camera Attendance Terminal",
       employees: "Student & Employee Directory",
       records: "Attendance Activity & History",

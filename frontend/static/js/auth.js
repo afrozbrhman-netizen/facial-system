@@ -742,12 +742,8 @@ const Auth = {
       }
     });
 
-    // Default tab depending on role
-    if (normalizedRole === "student_employee") {
-      App.switchTab("records");
-    } else {
-      App.switchTab("dashboard");
-    }
+    // Default tab depending on role (Students now see Overall Attendance Dashboard graphs first)
+    App.switchTab("dashboard");
   },
 
   showLogin(msg = null) {

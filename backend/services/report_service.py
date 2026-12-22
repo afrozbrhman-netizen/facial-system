@@ -165,6 +165,156 @@ class ReportService:
             return sorted(low_list, key=lambda x: x["percentage"])
 
     @staticmethod
+    def get_student_overall_summary(employee_code: str, employee_id: int = None) -> dict:
+        """Computes overall attendance %, breakdown slices, 6-month trend, and subject chart data for a student/staff member."""
+        rule = attendance_service.get_active_rule()
+        min_pct = float(rule.get("min_attendance_percent", 75.0))
+        holidays_map = leave_service.get_holiday_dates_map()
+        leaves_map = leave_service.get_approved_leave_dates_map()
+
+        emp_code = str(employee_code or "").strip()
+        profile = {"full_name": emp_code, "employee_code": emp_code, "department_name": "General", "designation_class": "Student"}
+
+        with db.get_connection() as conn:
+            cur = conn.cursor()
+            if employee_id:
+                cur.execute(
+                    """
+                    SELECT e.id, e.employee_code, e.full_name, e.designation_class, d.name as department_name
+                    FROM employees e
+                    LEFT JOIN departments d ON e.department_id = d.id
+                    WHERE e.id = ?
+                    """,
+                    (employee_id,),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT e.id, e.employee_code, e.full_name, e.designation_class, d.name as department_name
+                    FROM employees e
+                    LEFT JOIN departments d ON e.department_id = d.id
+                    WHERE LOWER(e.employee_code) = LOWER(?)
+                    """,
+                    (emp_code,),
+                )
+            emp_row = cur.fetchone()
+            if emp_row:
+                employee_id = emp_row["id"]
+                emp_code = str(emp_row["employee_code"])
+                profile = {
+                    "full_name": emp_row["full_name"] or emp_code,
+                    "employee_code": emp_code,
+                    "department_name": emp_row["department_name"] or "General",
+                    "designation_class": emp_row["designation_class"] or "Student",
+                }
+
+            # All active institutional session dates (excluding holidays)
+            cur.execute("SELECT DISTINCT date FROM attendance")
+            all_session_dates = set()
+            for r in cur.fetchall():
+                d_obj = _parse_iso_date(r["date"])
+                if d_obj:
+                    d_iso = d_obj.strftime("%Y-%m-%d")
+                    if d_iso not in holidays_map:
+                        all_session_dates.add(d_iso)
+
+            # This student's attendance rows
+            cur.execute(
+                """
+                SELECT date, status, shift_status, subject, check_in_time, check_out_time, time
+                FROM attendance
+                WHERE LOWER(student_id) = LOWER(?)
+                ORDER BY id DESC
+                """,
+                (emp_code,),
+            )
+            my_rows = [dict(r) for r in cur.fetchall()]
+
+        emp_leaves = leaves_map.get(employee_id, set()) if employee_id else set()
+        present_by_day = {}
+        subject_counts = {}
+        for r in my_rows:
+            d_obj = _parse_iso_date(r.get("date"))
+            if not d_obj:
+                continue
+            d_iso = d_obj.strftime("%Y-%m-%d")
+            if d_iso in holidays_map:
+                continue
+            if r.get("status") == "Present":
+                is_late = (r.get("shift_status") or "").lower() == "late"
+                if d_iso not in present_by_day or not is_late:
+                    present_by_day[d_iso] = "Late" if is_late else "On-Time"
+                subj = (r.get("subject") or "").strip() or "General"
+                if subj not in subject_counts:
+                    subject_counts[subj] = {"present": 0, "late": 0}
+                if is_late:
+                    subject_counts[subj]["late"] += 1
+                else:
+                    subject_counts[subj]["present"] += 1
+
+        effective_sessions = all_session_dates - emp_leaves
+        attended_days_set = set(present_by_day.keys()) & effective_sessions if effective_sessions else set(present_by_day.keys())
+        total_working_days = len(effective_sessions) if effective_sessions else len(attended_days_set)
+        on_time_days = sum(1 for d in attended_days_set if present_by_day.get(d) != "Late")
+        late_days = sum(1 for d in attended_days_set if present_by_day.get(d) == "Late")
+        attended_days = on_time_days + late_days
+        leave_days = len(emp_leaves & all_session_dates)
+        absent_days = max(0, total_working_days - attended_days)
+        overall_pct = round(min(100.0, (attended_days / total_working_days * 100)), 1) if total_working_days > 0 else 0.0
+
+        # 6-month trend ending this month
+        today = datetime.date.today()
+        monthly_labels = []
+        monthly_percentages = []
+        monthly_attended = []
+        monthly_absent = []
+        for offset in range(5, -1, -1):
+            total_m = (today.year * 12 + (today.month - 1)) - offset
+            m_year, m_idx = divmod(total_m, 12)
+            m_num = m_idx + 1
+            m_prefix = f"{m_year:04d}-{m_num:02d}"
+            m_sessions = {d for d in effective_sessions if d.startswith(m_prefix)}
+            m_att = len(set(present_by_day.keys()) & m_sessions)
+            m_tot = len(m_sessions)
+            m_abs = max(0, m_tot - m_att)
+            m_pct = round((m_att / m_tot * 100), 1) if m_tot > 0 else 0.0
+            monthly_labels.append(datetime.date(m_year, m_num, 1).strftime("%b %y"))
+            monthly_attended.append(m_att)
+            monthly_absent.append(m_abs)
+            monthly_percentages.append(m_pct)
+
+        subjects_sorted = sorted(subject_counts.items(), key=lambda kv: kv[1]["present"] + kv[1]["late"], reverse=True)[:8]
+
+        return {
+            "profile": profile,
+            "overall_percentage": overall_pct,
+            "min_required_percentage": min_pct,
+            "standing": "Good Standing" if (overall_pct >= min_pct or total_working_days == 0) else f"Low Attendance (< {min_pct:.0f}%)",
+            "on_time_days": on_time_days,
+            "late_days": late_days,
+            "attended_days": attended_days,
+            "absent_days": absent_days,
+            "leave_days": leave_days,
+            "total_working_days": total_working_days,
+            "breakdown": {
+                "labels": ["On-Time Present", "Late", "Absent", "Approved Leave"],
+                "values": [on_time_days, late_days, absent_days, leave_days],
+            },
+            "monthly_trend": {
+                "labels": monthly_labels,
+                "percentages": monthly_percentages,
+                "attended": monthly_attended,
+                "absent": monthly_absent,
+            },
+            "subject_breakdown": {
+                "labels": [k for k, _ in subjects_sorted],
+                "on_time": [v["present"] for _, v in subjects_sorted],
+                "late": [v["late"] for _, v in subjects_sorted],
+            },
+            "recent_records": my_rows[:5],
+        }
+
+    @staticmethod
     def get_calendar_heatmap(month_str: str = None, employee_code: str = None) -> dict:
         """Builds a monthly day-by-day status map (Present/Late/Leave/Holiday/Absent/Weekend/Future)."""
         today = datetime.date.today()

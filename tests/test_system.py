@@ -1050,5 +1050,56 @@ class TestAttendanceSystem(unittest.TestCase):
                     cur.execute("DELETE FROM employees WHERE id = ?", (created_emp_id,))
                 conn.commit()
 
+    def test_19_student_overall_dashboard_graphs(self):
+        """Verify GET /api/reports/my-summary returns Student overall percentage, breakdown, 6-month trend & subject data."""
+        from backend.models.database import db
+        from backend.services.employee_service import employee_service
+
+        stu_code = "STU_DASH_99"
+        adm_res = self.client.post("/api/auth/login", json={"username": "admin", "password": "Admin@123"}).get_json()
+        adm_h = {"Authorization": f"Bearer {adm_res['token']}"}
+
+        emp_res = employee_service.create_employee({
+            "employee_code": stu_code,
+            "full_name": "Graph Test Student",
+            "email": "graph99@test.local",
+            "password": "Pass@99",
+            "role": "student_employee",
+        }, actor="admin")
+        emp_id = emp_res["employee_id"]
+
+        try:
+            # Record one On-Time class ("Math") & one Late class ("Physics")
+            r_m1 = self.client.post("/api/attendance/manual-mark", headers=adm_h, json={
+                "student_id": stu_code, "status": "Present", "subject": "Math", "date": "20-12-2026"
+            })
+            self.assertEqual(r_m1.status_code, 200)
+            r_m2 = self.client.post("/api/attendance/manual-mark", headers=adm_h, json={
+                "student_id": stu_code, "status": "Present", "shift_status": "Late", "subject": "Physics", "date": "21-12-2026"
+            })
+            self.assertEqual(r_m2.status_code, 200)
+
+            stu_tok = self.client.post("/api/auth/login", json={"username": stu_code, "password": "Pass@99"}).get_json()["token"]
+            stu_h = {"Authorization": f"Bearer {stu_tok}"}
+
+            r = self.client.get("/api/reports/my-summary", headers=stu_h)
+            self.assertEqual(r.status_code, 200)
+            s = r.get_json()["summary"]
+            self.assertEqual(s["profile"]["employee_code"], stu_code)
+            self.assertGreaterEqual(s["attended_days"], 2)
+            self.assertEqual(len(s["breakdown"]["labels"]), 4)
+            self.assertEqual(len(s["monthly_trend"]["labels"]), 6)
+            self.assertIn("Math", s["subject_breakdown"]["labels"])
+            self.assertIn("Physics", s["subject_breakdown"]["labels"])
+            self.assertEqual(len(s["recent_records"]), 2)
+        finally:
+            with db.get_connection() as conn:
+                cur = conn.cursor()
+                cur.execute("DELETE FROM attendance WHERE student_id = ?", (stu_code,))
+                cur.execute("DELETE FROM students WHERE student_id = ?", (stu_code,))
+                cur.execute("DELETE FROM users WHERE username = ?", (stu_code,))
+                cur.execute("DELETE FROM employees WHERE id = ?", (emp_id,))
+                conn.commit()
+
 if __name__ == "__main__":
     unittest.main()

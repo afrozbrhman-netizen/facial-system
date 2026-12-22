@@ -1773,6 +1773,18 @@ body.kiosk-active .page-container {
   -webkit-overflow-scrolling: touch;
 }
 
+.doughnut-center-label {
+  position: absolute;
+  top: 43%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 24px;
+  font-weight: 800;
+  color: #ffffff;
+  pointer-events: none;
+  text-align: center;
+}
+
 /* Mobile Bottom Navigation Bar (hidden on desktop) */
 .mobile-bottom-nav {
   display: none;
