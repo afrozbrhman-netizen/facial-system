@@ -969,5 +969,86 @@ class TestAttendanceSystem(unittest.TestCase):
                     cur.execute("DELETE FROM users WHERE id = ?", (uid,))
                     conn.commit()
 
+    def test_18_admin_leave_approval_and_applicant_details(self):
+        """Verify Admin leave applicants list, direct Teacher/Student leave approval, rich details, and RBAC."""
+        from backend.models.database import db
+        from backend.services.auth_service import auth_service
+
+        adm_res = self.client.post("/api/auth/login", json={"username": "admin", "password": "Admin@123"}).get_json()
+        adm_h = {"Authorization": f"Bearer {adm_res['token']}"}
+
+        # Teacher account created via Settings (no initial employee_id)
+        tr_uname = "test_leave_tr_88"
+        tr_uid = auth_service.create_user(
+            tr_uname, "tr88@test.local", "TrPass@123", "teacher_hr",
+            staff_role="Class Teacher", full_name="Prof. Sameer Rao", phone="+919876543288", actor_username="admin"
+        )["user_id"]
+        created_leave_ids = []
+        created_emp_id = None
+        try:
+            # 1. Admin applicants endpoint lists both Students and Teachers
+            app_res = self.client.get("/api/leaves/applicants", headers=adm_h)
+            self.assertEqual(app_res.status_code, 200)
+            apps = app_res.get_json()["applicants"]
+            tr_match = next(a for a in apps if a.get("user_id") == tr_uid)
+            self.assertEqual(tr_match["applicant_type"], "Teacher / HR")
+            self.assertEqual(tr_match["role_title"], "Class Teacher")
+
+            # 2. Teacher logs in and submits a leave request (auto-provisions profile)
+            tr_tok = self.client.post("/api/auth/login", json={"username": tr_uname, "password": "TrPass@123"}).get_json()["token"]
+            tr_h = {"Authorization": f"Bearer {tr_tok}"}
+            # Student/teacher cannot access /api/leaves/applicants
+            self.assertEqual(self.client.get("/api/leaves/applicants", headers=tr_h).status_code, 403)
+
+            req_res = self.client.post("/api/leaves", headers=tr_h, json={
+                "start_date": "2026-12-28",
+                "end_date": "2026-12-29",
+                "leave_type": "Medical",
+                "reason": "Fever rest"
+            })
+            self.assertEqual(req_res.status_code, 201)
+            lid1 = req_res.get_json()["leave_id"]
+            created_leave_ids.append(lid1)
+
+            # 3. Teacher cannot approve/reject their own or anyone's leave (Admin only)
+            self.assertEqual(self.client.put(f"/api/leaves/{lid1}/review", headers=tr_h, json={"decision": "Approved"}).status_code, 403)
+
+            # 4. Admin lists leaves with rich teacher details and filter by role_type=teacher_hr
+            lv_res = self.client.get("/api/leaves?role_type=teacher_hr&search=Sameer", headers=adm_h).get_json()
+            lv = next(x for x in lv_res["leaves"] if x["id"] == lid1)
+            self.assertEqual(lv["full_name"], "Prof. Sameer Rao")
+            self.assertEqual(lv["role_title"], "Class Teacher")
+            self.assertEqual(lv["email"], "tr88@test.local")
+            self.assertEqual(lv["total_days"], 2)
+
+            # 5. Admin directly approves & grants leave for a specific student (EMP001)
+            stu_app = next(a for a in apps if a.get("employee_code") == "EMP001")
+            grant_res = self.client.post("/api/leaves", headers=adm_h, json={
+                "employee_id": stu_app["employee_id"],
+                "start_date": "2026-12-30",
+                "end_date": "2026-12-30",
+                "leave_type": "Duty",
+                "reason": "Hackathon event",
+                "auto_approve": True
+            })
+            self.assertEqual(grant_res.status_code, 201)
+            g_data = grant_res.get_json()
+            self.assertEqual(g_data["status"], "Approved")
+            created_leave_ids.append(g_data["leave_id"])
+        finally:
+            with db.get_connection() as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT employee_id FROM users WHERE id = ?", (tr_uid,))
+                row = cur.fetchone()
+                created_emp_id = row[0] if row else None
+                for lid in created_leave_ids:
+                    cur.execute("DELETE FROM leaves WHERE id = ?", (lid,))
+                cur.execute("DELETE FROM notifications WHERE message LIKE ?", ("%Sameer%",))
+                cur.execute("DELETE FROM audit_logs WHERE user_id = ?", (tr_uid,))
+                cur.execute("DELETE FROM users WHERE id = ?", (tr_uid,))
+                if created_emp_id:
+                    cur.execute("DELETE FROM employees WHERE id = ?", (created_emp_id,))
+                conn.commit()
+
 if __name__ == "__main__":
     unittest.main()

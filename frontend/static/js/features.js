@@ -90,13 +90,26 @@ const Features = {
       });
     }
 
-    // Leave application form
+    // Leave application form (Students & Teachers)
     const leaveForm = document.getElementById("leave-apply-form");
     if (leaveForm) {
       leaveForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         await this.applyLeave();
       });
+    }
+
+    // Admin direct leave grant / approval form & live student/teacher preview
+    const adminGrantForm = document.getElementById("admin-leave-grant-form");
+    if (adminGrantForm) {
+      adminGrantForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        await this.adminGrantLeave();
+      });
+    }
+    const adminTargetSel = document.getElementById("admin-leave-target");
+    if (adminTargetSel) {
+      adminTargetSel.addEventListener("change", () => this.renderSelectedApplicantPreview());
     }
 
     // Holiday add form
@@ -193,37 +206,176 @@ const Features = {
   // ------------------------------------------------------------------
   // LEAVES & HOLIDAYS
   // ------------------------------------------------------------------
+  renderPersonDetailsCard(p, extraHtml = "") {
+    if (!p) return "";
+    const esc = (v) => this.escapeHtml(v ?? "");
+    const initials = (p.full_name || p.employee_code || "U").slice(0, 2).toUpperCase();
+    const avatar = p.profile_photo_path
+      ? `<img src="/${esc(p.profile_photo_path)}" alt="${esc(p.full_name)}" style="width:46px;height:46px;border-radius:12px;object-fit:cover;border:1.5px solid var(--primary);flex-shrink:0;">`
+      : `<div style="width:46px;height:46px;border-radius:12px;background:var(--primary-light);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:15px;color:#a5b4fc;flex-shrink:0;">${esc(initials)}</div>`;
+    const typeCls = p.applicant_type === "Teacher / HR" ? "badge-purple" : "badge-success";
+    const contact = [p.phone, p.email].filter(Boolean).map(esc).join(" • ") || "No contact on file";
+    const parentInfo = p.applicant_type === "Student" && (p.parent_name || p.parent_phone || p.parent_email)
+      ? `<div style="font-size:11.5px;color:var(--text-dim);margin-top:4px;">Parent: ${esc(p.parent_name || "Guardian")} ${p.parent_phone ? `(${esc(p.parent_phone)})` : ""}</div>`
+      : "";
+    return `
+      <div style="padding:12px;border-radius:12px;background:rgba(255,255,255,0.035);border:1px solid var(--border);font-size:12.5px;line-height:1.5;">
+        <div style="display:flex;gap:12px;align-items:center;margin-bottom:8px;">
+          ${avatar}
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <strong style="font-size:14px;color:#fff;">${esc(p.full_name)}</strong>
+              <span class="badge ${typeCls}">${esc(p.role_title || p.applicant_type)}</span>
+            </div>
+            <div style="font-size:12px;color:var(--accent);">ID: ${esc(p.employee_code)} • ${esc(p.department_name || "General")}</div>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:4px 12px;color:var(--text-muted);">
+          <div><strong>Class / Title:</strong> ${esc(p.designation_class || p.role_title || "—")}</div>
+          <div><strong>Present Days:</strong> ${Number(p.present_days ?? 0)}</div>
+          <div style="grid-column:1/-1;"><strong>Contact:</strong> ${contact}</div>
+        </div>
+        ${parentInfo}
+        ${extraHtml}
+      </div>
+    `;
+  },
+
+  async loadLeaveApplicants() {
+    const role = (Auth.currentUser?.role || "").toLowerCase().trim();
+    const sel = document.getElementById("admin-leave-target");
+    if (role !== "admin" || !sel) return;
+    try {
+      const res = await API.request("/api/leaves/applicants");
+      const list = res.applicants || [];
+      this._leaveApplicants = list;
+      const students = list.filter((x) => x.applicant_type !== "Teacher / HR");
+      const teachers = list.filter((x) => x.applicant_type === "Teacher / HR");
+      const optHtml = (p) => {
+        const key = p.employee_id ? `emp:${p.employee_id}` : `usr:${p.user_id}`;
+        const label = `${p.full_name} (${p.employee_code}) — ${p.role_title || p.applicant_type}`;
+        return `<option value="${this.escapeHtml(key)}">${this.escapeHtml(label)}</option>`;
+      };
+      sel.innerHTML = `<option value="">-- Choose a Student or Teacher --</option>`
+        + (students.length ? `<optgroup label="Students">${students.map(optHtml).join("")}</optgroup>` : "")
+        + (teachers.length ? `<optgroup label="Teachers &amp; HR">${teachers.map(optHtml).join("")}</optgroup>` : "");
+      this.renderSelectedApplicantPreview();
+    } catch {}
+  },
+
+  renderSelectedApplicantPreview() {
+    const sel = document.getElementById("admin-leave-target");
+    const box = document.getElementById("admin-leave-applicant-card");
+    if (!sel || !box) return;
+    const val = sel.value;
+    if (!val || !this._leaveApplicants) {
+      box.style.display = "none";
+      box.innerHTML = "";
+      return;
+    }
+    const person = this._leaveApplicants.find((p) => {
+      const key = p.employee_id ? `emp:${p.employee_id}` : `usr:${p.user_id}`;
+      return key === val;
+    });
+    if (!person) {
+      box.style.display = "none";
+      return;
+    }
+    box.innerHTML = this.renderPersonDetailsCard(person);
+    box.style.display = "block";
+  },
+
+  async adminGrantLeave() {
+    const targetVal = document.getElementById("admin-leave-target")?.value || "";
+    if (!targetVal) {
+      API.showToast("Select a specific student or teacher first.", "warning");
+      return;
+    }
+    const [kind, idStr] = targetVal.split(":");
+    const payload = {
+      start_date: document.getElementById("admin-leave-start").value,
+      end_date: document.getElementById("admin-leave-end").value,
+      leave_type: document.getElementById("admin-leave-type").value,
+      reason: document.getElementById("admin-leave-reason").value.trim(),
+      auto_approve: true,
+    };
+    if (kind === "emp") payload.employee_id = parseInt(idStr, 10);
+    else payload.user_id = parseInt(idStr, 10);
+
+    try {
+      const res = await API.request("/api/leaves", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      if (res.success) {
+        API.showToast(res.message, "success");
+        document.getElementById("admin-leave-grant-form").reset();
+        this.renderSelectedApplicantPreview();
+        await this.loadLeaves();
+        await this.loadLeaveApplicants();
+      } else {
+        API.showToast(res.message || "Could not approve leave.", "error");
+      }
+    } catch (err) {
+      API.showToast(err.message || "Failed to approve leave.", "error");
+    }
+  },
+
   async loadLeaves() {
     const tbody = document.getElementById("leaves-tbody");
     if (!tbody) return;
     const status = document.getElementById("leave-status-filter")?.value || "";
-    const role = (Auth.currentUser?.role || "").toLowerCase();
-    const canReview = role === "admin" || role === "teacher_hr";
+    const roleType = document.getElementById("leave-role-filter")?.value || "";
+    const search = document.getElementById("leave-search-input")?.value.trim() || "";
+    const role = (Auth.currentUser?.role || "").toLowerCase().trim();
+    const isAdmin = role === "admin";
+
+    const qs = new URLSearchParams();
+    if (status) qs.append("status", status);
+    if (isAdmin && roleType) qs.append("role_type", roleType);
+    if (isAdmin && search) qs.append("search", search);
 
     try {
-      const res = await API.request(`/api/leaves${status ? `?status=${encodeURIComponent(status)}` : ""}`);
+      const res = await API.request(`/api/leaves${qs.toString() ? `?${qs.toString()}` : ""}`);
       const leaves = res.leaves || [];
+      this._leavesById = {};
+      leaves.forEach((l) => { this._leavesById[l.id] = l; });
+
       if (!leaves.length) {
         tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 20px;">No leave requests found.</td></tr>`;
         return;
       }
       tbody.innerHTML = leaves.map((l) => {
         const badgeCls = l.status === "Approved" ? "badge-success" : l.status === "Rejected" ? "badge-danger" : "badge-warning";
+        const typeCls = l.applicant_type === "Teacher / HR" ? "badge-purple" : "badge-info";
+        const contactLine = [l.phone, l.email].filter(Boolean).map((x) => this.escapeHtml(x)).join(" • ");
+        const deptLine = [l.department_name, l.designation_class].filter(Boolean).map((x) => this.escapeHtml(x)).join(" • ");
         let actions = "";
-        if (canReview && l.status === "Pending") {
-          actions += `<button class="btn btn-success btn-sm" onclick="Features.reviewLeave(${l.id}, 'Approved')">Approve</button> `;
-          actions += `<button class="btn btn-danger btn-sm" onclick="Features.reviewLeave(${l.id}, 'Rejected')">Reject</button> `;
+        if (isAdmin && l.status === "Pending") {
+          actions += `<button class="btn btn-primary btn-sm" onclick="Features.openReviewModal(${l.id})">Review &amp; Approve</button> `;
+        } else if (isAdmin) {
+          actions += `<button class="btn btn-secondary btn-sm" onclick="Features.openReviewModal(${l.id})">Details</button> `;
         }
-        if (canReview || l.status === "Pending") {
-          actions += `<button class="btn btn-secondary btn-sm" onclick="Features.deleteLeave(${l.id})">Remove</button>`;
+        if (isAdmin || l.status === "Pending") {
+          actions += `<button class="btn btn-secondary btn-sm" style="color:var(--danger);" onclick="Features.deleteLeave(${l.id})">Remove</button>`;
         }
         return `
           <tr>
-            <td><strong>${this.escapeHtml(l.full_name)}</strong><br><span style="font-size:11px;color:var(--accent);">${this.escapeHtml(l.employee_code)}</span></td>
-            <td>${this.escapeHtml(l.start_date)} → ${this.escapeHtml(l.end_date)}</td>
+            <td>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>${this.escapeHtml(l.full_name)}</strong>
+                <span class="badge ${typeCls || "badge-purple"}" style="font-size:10px;">${this.escapeHtml(l.role_title || l.applicant_type || "Student")}</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--accent);">${this.escapeHtml(l.employee_code)}${deptLine ? ` • ${deptLine}` : ""}</div>
+              ${contactLine ? `<div style="font-size:11px;color:var(--text-dim);">${contactLine}</div>` : ""}
+            </td>
+            <td style="white-space:nowrap;">${this.escapeHtml(l.start_date)} → ${this.escapeHtml(l.end_date)}<br><span style="font-size:11px;color:var(--text-dim);">${l.total_days || 1} day(s)</span></td>
             <td>${this.escapeHtml(l.leave_type)}</td>
             <td>${this.escapeHtml(l.reason || "—")}</td>
-            <td><span class="badge ${badgeCls}">${this.escapeHtml(l.status)}</span></td>
+            <td>
+              <span class="badge ${badgeCls}">${this.escapeHtml(l.status)}</span>
+              ${l.approved_by ? `<div style="font-size:10.5px;color:var(--text-dim);margin-top:3px;">by ${this.escapeHtml(l.approved_by)}</div>` : ""}
+            </td>
             <td style="white-space: nowrap;">${actions || "—"}</td>
           </tr>
         `;
@@ -231,6 +383,48 @@ const Features = {
     } catch {
       tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--danger); padding: 20px;">Failed to load leave requests.</td></tr>`;
     }
+  },
+
+  openReviewModal(leaveId) {
+    const l = this._leavesById?.[leaveId];
+    const modal = document.getElementById("modal-review-leave");
+    const body = document.getElementById("review-leave-body");
+    const footer = document.getElementById("review-leave-footer");
+    if (!l || !modal || !body || !footer) return;
+
+    const esc = (v) => this.escapeHtml(v ?? "");
+    const statusCls = l.status === "Approved" ? "badge-success" : l.status === "Rejected" ? "badge-danger" : "badge-warning";
+    const leaveDetailHtml = `
+      <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;">
+        <div><strong>Dates:</strong> ${esc(l.start_date)} → ${esc(l.end_date)}</div>
+        <div><strong>Duration:</strong> ${l.total_days || 1} day(s)</div>
+        <div><strong>Leave Type:</strong> ${esc(l.leave_type)}</div>
+        <div><strong>Status:</strong> <span class="badge ${statusCls}">${esc(l.status)}</span></div>
+        <div style="grid-column:1/-1;"><strong>Reason:</strong> ${esc(l.reason || "—")}</div>
+      </div>
+    `;
+    body.innerHTML = this.renderPersonDetailsCard(l, leaveDetailHtml);
+
+    if (l.status === "Pending") {
+      footer.innerHTML = `
+        <button type="button" class="btn btn-secondary" onclick="Features.closeReviewModal()">Cancel</button>
+        <button type="button" class="btn btn-danger" onclick="Features.submitModalDecision(${l.id}, 'Rejected')">Reject</button>
+        <button type="button" class="btn btn-success" onclick="Features.submitModalDecision(${l.id}, 'Approved')">Approve Leave</button>
+      `;
+    } else {
+      footer.innerHTML = `<button type="button" class="btn btn-secondary" onclick="Features.closeReviewModal()">Close</button>`;
+    }
+    modal.classList.add("active");
+  },
+
+  closeReviewModal() {
+    const modal = document.getElementById("modal-review-leave");
+    if (modal) modal.classList.remove("active");
+  },
+
+  async submitModalDecision(leaveId, decision) {
+    await this.reviewLeave(leaveId, decision);
+    this.closeReviewModal();
   },
 
   async applyLeave() {

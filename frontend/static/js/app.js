@@ -100,6 +100,11 @@ const App = {
   },
 
   switchTab(tabName) {
+    // Camera Terminal is restricted to Teacher/HR staff (removed from Admin panel)
+    const curRole = (Auth.currentUser?.role || "").toLowerCase().trim();
+    if (tabName === "scanner" && (curRole === "admin" || curRole === "administrator")) {
+      tabName = "dashboard";
+    }
     this.currentTab = tabName;
 
     // Automatically manage mobile interface: close sidebar on tab switch
@@ -180,6 +185,7 @@ const App = {
         Features.loadParentAlertLogs();
       }
     } else if (tabName === "leaves" && typeof Features !== "undefined") {
+      Features.loadLeaveApplicants();
       Features.loadLeaves();
       Features.loadHolidays();
     } else if (tabName === "profile" && typeof Features !== "undefined") {

@@ -37,7 +37,122 @@ class LeaveHolidayTimetableService:
     # LEAVES
     # ------------------------------------------------------------------
     @staticmethod
-    def apply_leave(employee_id: int, start_date: str, end_date: str, leave_type: str = "Casual", reason: str = "", actor: str = "") -> dict:
+    def ensure_employee_profile_for_user(user_id: int) -> int | None:
+        """Ensures a user (e.g. Teacher/HR created in Settings) has a linked employees row for leaves."""
+        if not user_id:
+            return None
+        with db.get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT id, username, email, phone, role, staff_role, full_name, employee_id
+                FROM users WHERE id = ?
+                """,
+                (user_id,),
+            )
+            u = cur.fetchone()
+            if not u:
+                return None
+            if u["employee_id"]:
+                return int(u["employee_id"])
+
+            cur.execute("SELECT id FROM employees WHERE LOWER(employee_code) = LOWER(?) LIMIT 1", (u["username"],))
+            existing_emp = cur.fetchone()
+            if existing_emp:
+                emp_id = int(existing_emp["id"])
+            else:
+                now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                desig = u["staff_role"] or ("Administrator" if u["role"] == "admin" else "Faculty / HR")
+                cur.execute(
+                    """
+                    INSERT INTO employees (
+                        employee_code, full_name, email, phone, department_id,
+                        designation_class, joining_date, status, created_at
+                    ) VALUES (?, ?, ?, ?, (SELECT id FROM departments ORDER BY id ASC LIMIT 1), ?, ?, 'active', ?)
+                    """,
+                    (u["username"], u["full_name"] or u["username"], u["email"], u["phone"], desig, now, now),
+                )
+                emp_id = int(cur.lastrowid)
+
+            cur.execute("UPDATE users SET employee_id = ? WHERE id = ?", (emp_id, user_id))
+            conn.commit()
+            return emp_id
+
+    @staticmethod
+    def list_applicants() -> list:
+        """Lists all active Students and Teachers/HR with full profile details for Admin leave approval."""
+        with db.get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT e.id as employee_id, e.employee_code, e.full_name, e.email, e.phone,
+                       e.designation_class, e.profile_photo_path,
+                       e.parent_name, e.parent_phone, e.parent_email,
+                       d.name as department_name,
+                       u.id as user_id, u.username, u.role as user_role, u.staff_role,
+                       (SELECT COUNT(*) FROM attendance a
+                        WHERE a.student_id = e.employee_code AND a.status IN ('Present', 'Late')) as present_days
+                FROM employees e
+                LEFT JOIN departments d ON e.department_id = d.id
+                LEFT JOIN users u ON u.employee_id = e.id
+                WHERE e.status = 'active'
+                ORDER BY e.full_name ASC
+                """
+            )
+            items = []
+            seen_user_ids = set()
+            for r in cur.fetchall():
+                item = dict(r)
+                if item.get("user_id"):
+                    seen_user_ids.add(item["user_id"])
+                u_role = (item.get("user_role") or "").lower()
+                if u_role == "admin":
+                    continue
+                is_teacher = u_role in ("teacher_hr", "faculty", "teacher", "hr")
+                item["applicant_type"] = "Teacher / HR" if is_teacher else "Student"
+                item["role_title"] = item.get("staff_role") or (
+                    "Faculty / HR" if is_teacher else (item.get("designation_class") or "Student")
+                )
+                items.append(item)
+
+            # Also include Teacher/HR users created via Settings who don't have an employees row yet
+            cur.execute(
+                """
+                SELECT u.id as user_id, u.username, u.email, u.phone, u.role as user_role,
+                       u.staff_role, COALESCE(u.full_name, u.username) as full_name
+                FROM users u
+                WHERE u.status = 'active' AND u.role = 'teacher_hr'
+                ORDER BY COALESCE(u.full_name, u.username) ASC
+                """
+            )
+            for u in cur.fetchall():
+                if u["user_id"] in seen_user_ids:
+                    continue
+                items.append({
+                    "employee_id": None,
+                    "user_id": u["user_id"],
+                    "employee_code": u["username"],
+                    "username": u["username"],
+                    "full_name": u["full_name"],
+                    "email": u["email"],
+                    "phone": u["phone"],
+                    "designation_class": u["staff_role"] or "Faculty / HR",
+                    "profile_photo_path": None,
+                    "parent_name": None,
+                    "parent_phone": None,
+                    "parent_email": None,
+                    "department_name": "Faculty / HR",
+                    "user_role": u["user_role"],
+                    "staff_role": u["staff_role"],
+                    "applicant_type": "Teacher / HR",
+                    "role_title": u["staff_role"] or "Faculty / HR",
+                    "present_days": 0,
+                })
+            return items
+
+    @staticmethod
+    def apply_leave(employee_id: int, start_date: str, end_date: str, leave_type: str = "Casual",
+                    reason: str = "", actor: str = "", auto_approve: bool = False, approved_by: str = None) -> dict:
         d_start = _parse_iso_date(start_date)
         d_end = _parse_iso_date(end_date)
         if not d_start or not d_end:
@@ -49,26 +164,61 @@ class LeaveHolidayTimetableService:
         start_iso = d_start.strftime("%Y-%m-%d")
         end_iso = d_end.strftime("%Y-%m-%d")
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        initial_status = "Approved" if auto_approve else "Pending"
+        approver_name = (approved_by or actor or "Admin") if auto_approve else None
 
         with db.get_connection() as conn:
             cur = conn.cursor()
-            cur.execute("SELECT id, full_name, employee_code FROM employees WHERE id = ?", (employee_id,))
+            cur.execute(
+                """
+                SELECT e.id, e.full_name, e.employee_code, u.id as target_user_id
+                FROM employees e
+                LEFT JOIN users u ON u.employee_id = e.id
+                WHERE e.id = ?
+                """,
+                (employee_id,),
+            )
             emp = cur.fetchone()
             if not emp:
                 return {"success": False, "message": "Employee/student profile not found for this account."}
 
             cur.execute(
                 """
-                INSERT INTO leaves (employee_id, start_date, end_date, leave_type, reason, status, created_at)
-                VALUES (?, ?, ?, ?, ?, 'Pending', ?)
+                INSERT INTO leaves (employee_id, start_date, end_date, leave_type, reason, status, approved_by, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (employee_id, start_iso, end_iso, leave_type, (reason or "").strip(), now_str),
+                (employee_id, start_iso, end_iso, leave_type, (reason or "").strip(), initial_status, approver_name, now_str),
             )
             leave_id = cur.lastrowid
-            # Notify admins and teachers
-            cur.execute("SELECT id FROM users WHERE role IN ('admin', 'teacher_hr') AND status = 'active'")
-            approvers = [r["id"] for r in cur.fetchall()]
+            if auto_approve:
+                approvers = []
+            else:
+                # Notify Admin approvers when a student/teacher requests leave
+                cur.execute("SELECT id FROM users WHERE role = 'admin' AND status = 'active'")
+                approvers = [r["id"] for r in cur.fetchall()]
             conn.commit()
+
+        if auto_approve:
+            if emp["target_user_id"]:
+                audit_service.create_notification(
+                    title="Leave Approved",
+                    message=f"Your {leave_type} leave ({start_iso} to {end_iso}) was approved by {approver_name}.",
+                    user_id=emp["target_user_id"],
+                    notif_type="success",
+                )
+            audit_service.log_action(
+                "LEAVE_APPROVED",
+                username=approver_name,
+                entity_type="leave",
+                entity_id=str(leave_id),
+                details=f"Direct approval for {emp['full_name']} ({emp['employee_code']}): {start_iso} to {end_iso}",
+            )
+            return {
+                "success": True,
+                "message": f"Leave approved for {emp['full_name']} ({start_iso} to {end_iso}).",
+                "leave_id": leave_id,
+                "status": "Approved",
+            }
 
         for uid in approvers:
             audit_service.create_notification(
@@ -87,16 +237,24 @@ class LeaveHolidayTimetableService:
         )
         return {
             "success": True,
-            "message": f"Leave request submitted ({start_iso} to {end_iso}). Waiting for approval.",
+            "message": f"Leave request submitted ({start_iso} to {end_iso}). Waiting for admin approval.",
             "leave_id": leave_id,
+            "status": "Pending",
         }
 
     @staticmethod
-    def list_leaves(employee_id: int = None, status: str = None) -> list:
+    def list_leaves(employee_id: int = None, status: str = None, role_filter: str = None, search: str = None) -> list:
         with db.get_connection() as conn:
             cur = conn.cursor()
             query = """
-                SELECT l.*, e.employee_code, e.full_name, d.name as department_name
+                SELECT l.*, e.employee_code, e.full_name, e.email, e.phone,
+                       e.designation_class, e.profile_photo_path,
+                       e.parent_name, e.parent_phone, e.parent_email,
+                       d.name as department_name,
+                       (SELECT u.role FROM users u WHERE u.employee_id = e.id ORDER BY u.id ASC LIMIT 1) as user_role,
+                       (SELECT u.staff_role FROM users u WHERE u.employee_id = e.id ORDER BY u.id ASC LIMIT 1) as staff_role,
+                       (SELECT COUNT(*) FROM attendance a
+                        WHERE a.student_id = e.employee_code AND a.status IN ('Present', 'Late')) as present_days
                 FROM leaves l
                 JOIN employees e ON l.employee_id = e.id
                 LEFT JOIN departments d ON e.department_id = d.id
@@ -111,7 +269,35 @@ class LeaveHolidayTimetableService:
                 params.append(status)
             query += " ORDER BY l.id DESC"
             cur.execute(query, params)
-            return [dict(r) for r in cur.fetchall()]
+
+            term = (search or "").strip().lower()
+            rf = (role_filter or "").strip().lower()
+            results = []
+            for r in cur.fetchall():
+                item = dict(r)
+                u_role = (item.get("user_role") or "").lower()
+                is_teacher = u_role in ("teacher_hr", "faculty", "teacher", "hr")
+                item["applicant_type"] = "Teacher / HR" if is_teacher else "Student"
+                item["role_title"] = item.get("staff_role") or (
+                    "Faculty / HR" if is_teacher else (item.get("designation_class") or "Student")
+                )
+                d_s = _parse_iso_date(item.get("start_date"))
+                d_e = _parse_iso_date(item.get("end_date"))
+                item["total_days"] = ((d_e - d_s).days + 1) if (d_s and d_e and d_e >= d_s) else 1
+
+                if rf == "teacher_hr" and not is_teacher:
+                    continue
+                if rf == "student_employee" and is_teacher:
+                    continue
+                if term:
+                    hay = " ".join(
+                        str(item.get(k) or "")
+                        for k in ("full_name", "employee_code", "department_name", "email", "phone", "role_title", "designation_class")
+                    ).lower()
+                    if term not in hay:
+                        continue
+                results.append(item)
+            return results
 
     @staticmethod
     def review_leave(leave_id: int, decision: str, reviewer: str = "Admin") -> dict:

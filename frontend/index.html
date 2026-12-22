@@ -264,7 +264,7 @@
           <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
           Dashboard
         </a>
-        <a class="nav-item" data-tab="scanner" data-permission="admin,teacher_hr,faculty,teacher,hr">
+        <a class="nav-item" data-tab="scanner" data-permission="teacher_hr,faculty,teacher,hr">
           <svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg>
           Camera Terminal
         </a>
@@ -1080,7 +1080,8 @@
              ================================================================= -->
         <div class="tab-pane" id="tab-leaves">
           <div class="grid-2">
-            <div class="card">
+            <!-- Student & Teacher Only: Submit Leave Request -->
+            <div class="card" data-permission="teacher_hr,student_employee,faculty,teacher,hr">
               <div class="card-header">
                 <h3 class="card-title">Apply for Leave</h3>
               </div>
@@ -1112,6 +1113,48 @@
               </form>
             </div>
 
+            <!-- Admin Only: Approve Leave Directly for Specific Student or Teacher -->
+            <div class="card" data-permission="admin">
+              <div class="card-header">
+                <h3 class="card-title">Approve Leave for Specific Student or Teacher</h3>
+              </div>
+              <form id="admin-leave-grant-form">
+                <div class="input-group">
+                  <label>Select Student or Teacher *</label>
+                  <select id="admin-leave-target" class="form-control" required>
+                    <option value="">Loading students &amp; teachers...</option>
+                  </select>
+                </div>
+                <div id="admin-leave-applicant-card" style="display: none; margin-bottom: 12px;"></div>
+                <div class="grid-2" style="gap: 10px; margin-bottom: 10px;">
+                  <div class="input-group" style="margin-bottom: 0;">
+                    <label>Start Date</label>
+                    <input type="date" id="admin-leave-start" class="form-control" required>
+                  </div>
+                  <div class="input-group" style="margin-bottom: 0;">
+                    <label>End Date</label>
+                    <input type="date" id="admin-leave-end" class="form-control" required>
+                  </div>
+                </div>
+                <div class="grid-2" style="gap: 10px; margin-bottom: 12px;">
+                  <div class="input-group" style="margin-bottom: 0;">
+                    <label>Leave Type</label>
+                    <select id="admin-leave-type" class="form-control">
+                      <option value="Casual">Casual Leave</option>
+                      <option value="Medical">Medical Leave</option>
+                      <option value="Duty">On-Duty / Event</option>
+                      <option value="Emergency">Emergency</option>
+                    </select>
+                  </div>
+                  <div class="input-group" style="margin-bottom: 0;">
+                    <label>Approval Note / Reason</label>
+                    <input type="text" id="admin-leave-reason" class="form-control" placeholder="Approved reason or remark" required>
+                  </div>
+                </div>
+                <button type="submit" class="btn btn-primary">Approve &amp; Grant Leave</button>
+              </form>
+            </div>
+
             <div class="card">
               <div class="card-header">
                 <h3 class="card-title">Holiday Calendar</h3>
@@ -1126,20 +1169,28 @@
           </div>
 
           <div class="card" style="margin-top: 24px;">
-            <div class="card-header">
-              <h3 class="card-title">Leave Requests</h3>
-              <select id="leave-status-filter" class="form-control" style="width: 150px;" onchange="Features.loadLeaves()">
-                <option value="">All Statuses</option>
-                <option value="Pending">Pending</option>
-                <option value="Approved">Approved</option>
-                <option value="Rejected">Rejected</option>
-              </select>
+            <div class="card-header" style="flex-wrap: wrap; gap: 10px;">
+              <h3 class="card-title">Leave Requests &amp; Approvals</h3>
+              <div class="cal-filter-row" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                <input type="text" id="leave-search-input" class="form-control" placeholder="Filter by student or teacher..." style="width: 190px;" data-permission="admin" oninput="Features.loadLeaves()">
+                <select id="leave-role-filter" class="form-control" style="width: 155px;" data-permission="admin" onchange="Features.loadLeaves()">
+                  <option value="">All Roles</option>
+                  <option value="student_employee">Students Only</option>
+                  <option value="teacher_hr">Teachers &amp; HR</option>
+                </select>
+                <select id="leave-status-filter" class="form-control" style="width: 140px;" onchange="Features.loadLeaves()">
+                  <option value="">All Statuses</option>
+                  <option value="Pending">Pending</option>
+                  <option value="Approved">Approved</option>
+                  <option value="Rejected">Rejected</option>
+                </select>
+              </div>
             </div>
             <div class="table-responsive">
               <table class="custom-table">
                 <thead>
                   <tr>
-                    <th>Applicant</th>
+                    <th>Student / Teacher Details</th>
                     <th>Dates</th>
                     <th>Type</th>
                     <th>Reason</th>
@@ -1272,7 +1323,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.5L12 3l9 6.5V20a1 1 0 01-1 1h-5.5v-6h-5v6H4a1 1 0 01-1-1V9.5z"/></svg>
         <span>Home</span>
       </button>
-      <button type="button" class="bottom-nav-item bottom-nav-scan" data-tab="scanner" data-permission="admin,teacher_hr,faculty,teacher,hr" aria-label="Scan">
+      <button type="button" class="bottom-nav-item bottom-nav-scan" data-tab="scanner" data-permission="teacher_hr,faculty,teacher,hr" aria-label="Scan">
         <span class="scan-pill">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg>
         </span>
@@ -1425,6 +1476,22 @@
           <button type="submit" class="btn btn-primary">Save Password</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL: REVIEW LEAVE REQUEST & APPLICANT DETAILS (ADMIN) -->
+  <div class="modal-backdrop" id="modal-review-leave">
+    <div class="modal-dialog" style="max-width: 500px;">
+      <div class="modal-header">
+        <h3>Review Leave &amp; Applicant Details</h3>
+        <button class="modal-close" onclick="Features.closeReviewModal()">&times;</button>
+      </div>
+      <div class="modal-body" id="review-leave-body">
+        Loading details...
+      </div>
+      <div class="modal-footer" id="review-leave-footer">
+        <button type="button" class="btn btn-secondary" onclick="Features.closeReviewModal()">Close</button>
+      </div>
     </div>
   </div>
 
