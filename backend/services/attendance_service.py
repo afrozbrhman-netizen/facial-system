@@ -113,13 +113,15 @@ class AttendanceService:
             return {"success": False, "status": "error", "message": f"Invalid image format: {str(e)}"}
 
         # 1. Anti-spoofing liveness check
+        h, w = img_bgr.shape[:2]
         liveness = biometric_service.evaluate_liveness(img_rgb)
         if not liveness["face_detected"]:
             return {
                 "success": False,
                 "status": "no_face",
                 "message": "No face detected in camera feed. Please position your face inside the frame.",
-                "liveness": liveness
+                "liveness": liveness,
+                "image_size": {"width": w, "height": h}
             }
 
         if not liveness["is_sharp"]:
@@ -127,7 +129,8 @@ class AttendanceService:
                 "success": False,
                 "status": "spoof_warning",
                 "message": f"Anti-Spoof Alert: Blurry image or unnatural screen/print detected (Score: {liveness['blur_score']}).",
-                "liveness": liveness
+                "liveness": liveness,
+                "image_size": {"width": w, "height": h}
             }
 
         # 2. Extract embedding
@@ -137,7 +140,8 @@ class AttendanceService:
                 "success": False,
                 "status": "no_face",
                 "message": "Could not compute facial biometrics. Ensure direct lighting.",
-                "liveness": liveness
+                "liveness": liveness,
+                "image_size": {"width": w, "height": h}
             }
 
         # 3. Match against enrolled database
@@ -149,7 +153,8 @@ class AttendanceService:
                 "message": "Unknown Person: Face not enrolled in system. Please register first.",
                 "distance": distance,
                 "liveness": liveness,
-                "bounding_box": face_box
+                "bounding_box": face_box,
+                "image_size": {"width": w, "height": h}
             }
 
         # 4. Mark or update attendance
@@ -163,6 +168,7 @@ class AttendanceService:
         )
         attendance_res["liveness"] = liveness
         attendance_res["bounding_box"] = face_box
+        attendance_res["image_size"] = {"width": w, "height": h}
         attendance_res["subject"] = resolved_subject
         attendance_res["category"] = resolved_category
         return attendance_res
@@ -319,6 +325,7 @@ class AttendanceService:
         res["geofence"] = geo
         res["liveness"] = liveness
         res["bounding_box"] = face_box
+        res["image_size"] = {"width": img_bgr.shape[1], "height": img_bgr.shape[0]}
         return res
 
     def record_attendance_for_employee(self, employee_info: dict, mode: str = "auto", confidence: float = 1.0, 

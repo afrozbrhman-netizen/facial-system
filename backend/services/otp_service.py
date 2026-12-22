@@ -347,7 +347,8 @@ class OTPService:
             cur.execute(
                 """
                 SELECT c.*, u.username, u.email, COALESCE(u.phone, e.phone) as phone,
-                       u.role, u.status, e.full_name
+                       u.role, u.staff_role, u.status,
+                       COALESCE(e.full_name, u.full_name, u.username) as full_name
                 FROM otp_challenges c
                 JOIN users u ON c.user_id = u.id
                 LEFT JOIN employees e ON u.employee_id = e.id
@@ -465,8 +466,9 @@ class OTPService:
             cur.execute(
                 """
                 SELECT c.*, u.username, u.email, COALESCE(u.phone, e.phone) as phone,
-                       u.role, u.employee_id, u.status,
-                       e.full_name, e.employee_code, e.designation_class, e.profile_photo_path
+                       u.role, u.staff_role, u.employee_id, u.status,
+                       COALESCE(e.full_name, u.full_name, u.username) as full_name,
+                       e.employee_code, e.designation_class, e.profile_photo_path
                 FROM otp_challenges c
                 JOIN users u ON c.user_id = u.id
                 LEFT JOIN employees e ON u.employee_id = e.id

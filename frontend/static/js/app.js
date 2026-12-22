@@ -187,6 +187,7 @@ const App = {
     } else if (tabName === "settings" && typeof Settings !== "undefined") {
       Settings.loadRules();
       Settings.loadDepartments();
+      Settings.loadUsers();
       if (typeof Features !== "undefined") {
         Features.loadSmtpSettings();
         Features.loadSmsSettings();

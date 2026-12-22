@@ -468,6 +468,9 @@
                 <video id="camera-video" autoplay playsinline muted></video>
                 <canvas id="scanner-canvas"></canvas>
 
+                <!-- Floating Live Recognized Name Banner -->
+                <div id="scanner-live-name" class="scanner-live-name-banner" style="display: none;"></div>
+
                 <!-- Futuristic Reticle HUD -->
                 <div class="reticle-hud">
                   <div class="reticle-corner rc-tl"></div>
@@ -856,14 +859,18 @@
             </div>
           </div>
 
-          <!-- Add User Account Card -->
+          <!-- Add User Account Card & Role Provisioning -->
           <div class="card" style="margin-top: 24px;">
             <div class="card-header">
-              <h3 class="card-title">Create Faculty / Administrator Account</h3>
+              <h3 class="card-title">Create Teacher, HR or Administrator Account</h3>
             </div>
             <form id="settings-user-form" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; align-items: end;">
               <div class="input-group" style="margin-bottom: 0;">
-                <label>Username</label>
+                <label>Full Name</label>
+                <input type="text" id="new-user-fullname" class="form-control" placeholder="e.g. Dr. Ramesh Kumar">
+              </div>
+              <div class="input-group" style="margin-bottom: 0;">
+                <label>Username *</label>
                 <input type="text" id="new-user-username" class="form-control" required>
               </div>
               <div class="input-group" style="margin-bottom: 0;">
@@ -875,20 +882,62 @@
                 <input type="tel" id="new-user-phone" class="form-control" placeholder="+91 9876543210">
               </div>
               <div class="input-group" style="margin-bottom: 0;">
-                <label>Password</label>
+                <label>Password *</label>
                 <input type="password" id="new-user-password" class="form-control" required>
               </div>
               <div class="input-group" style="margin-bottom: 0;">
-                <label>Role</label>
+                <label>System Access Level</label>
                 <select id="new-user-role" class="form-control">
-                  <option value="teacher_hr">Faculty / Teacher</option>
-                  <option value="admin">Administrator</option>
+                  <option value="teacher_hr">Teacher / HR Staff</option>
+                  <option value="admin">Administrator (Full Access)</option>
                 </select>
+              </div>
+              <div class="input-group" id="new-user-staff-role-group" style="margin-bottom: 0;">
+                <label>Specific Role for Teacher / HR</label>
+                <select id="new-user-staff-role" class="form-control">
+                  <option value="Teacher / Faculty">Teacher / Faculty</option>
+                  <option value="Class Teacher">Class Teacher</option>
+                  <option value="Subject Lecturer">Subject Lecturer</option>
+                  <option value="Head of Department (HOD)">Head of Department (HOD)</option>
+                  <option value="Lab Instructor">Lab Instructor</option>
+                  <option value="HR Manager">HR Manager</option>
+                  <option value="HR Coordinator">HR Coordinator</option>
+                  <option value="Attendance Coordinator">Attendance Coordinator</option>
+                  <option value="Administrator">Administrator</option>
+                  <option value="__custom__">Custom Role...</option>
+                </select>
+              </div>
+              <div class="input-group" id="new-user-custom-role-group" style="margin-bottom: 0; display: none;">
+                <label>Custom Role Title</label>
+                <input type="text" id="new-user-custom-role" class="form-control" placeholder="e.g. Exam Coordinator">
               </div>
               <div>
                 <button type="submit" class="btn btn-primary" style="width: 100%;">Create Account</button>
               </div>
             </form>
+
+            <div style="margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border);">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; flex-wrap: wrap;">
+                <strong style="font-size: 13.5px; color: #fff;">User Accounts &amp; Assigned Roles</strong>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="Settings.loadUsers()">Refresh</button>
+              </div>
+              <div class="table-responsive">
+                <table class="custom-table">
+                  <thead>
+                    <tr>
+                      <th>User</th>
+                      <th>Contact (Email / Phone)</th>
+                      <th>Access &amp; Specific Role</th>
+                      <th>Status</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="settings-users-tbody">
+                    <tr><td colspan="5" style="text-align: center; color: var(--text-dim); padding: 14px;">Loading accounts...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
 
           <!-- SMTP Email & Security Hardening Status -->
@@ -1379,6 +1428,60 @@
     </div>
   </div>
 
+  <!-- MODAL: EDIT STAFF / USER SPECIFIC ROLE -->
+  <div class="modal-backdrop" id="modal-edit-user-role">
+    <div class="modal-dialog" style="max-width: 440px;">
+      <div class="modal-header">
+        <h3 id="edit-role-modal-title">Assign Specific Role</h3>
+        <button class="modal-close" onclick="Settings.closeEditRoleModal()">&times;</button>
+      </div>
+      <form id="edit-user-role-form">
+        <div class="modal-body">
+          <p id="edit-role-subtitle" style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px;"></p>
+          <div class="input-group">
+            <label>Full Name</label>
+            <input type="text" id="edit-role-fullname" class="form-control" placeholder="Display name">
+          </div>
+          <div class="input-group">
+            <label>System Access Level</label>
+            <select id="edit-role-system" class="form-control">
+              <option value="teacher_hr">Teacher / HR Staff</option>
+              <option value="admin">Administrator (Full Access)</option>
+              <option value="student_employee">Student / Employee</option>
+            </select>
+          </div>
+          <div class="input-group">
+            <label>Specific Role / Title</label>
+            <input type="text" id="edit-role-title" class="form-control" placeholder="e.g. HOD, HR Manager, Class Teacher" list="staff-role-suggestions">
+            <datalist id="staff-role-suggestions">
+              <option value="Teacher / Faculty">
+              <option value="Class Teacher">
+              <option value="Subject Lecturer">
+              <option value="Head of Department (HOD)">
+              <option value="Lab Instructor">
+              <option value="HR Manager">
+              <option value="HR Coordinator">
+              <option value="Attendance Coordinator">
+              <option value="Administrator">
+              <option value="Student / Employee">
+            </datalist>
+          </div>
+          <div class="input-group" style="margin-bottom: 0;">
+            <label>Account Status</label>
+            <select id="edit-role-status" class="form-control">
+              <option value="active">Active</option>
+              <option value="disabled">Disabled</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="Settings.closeEditRoleModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Role</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- MODAL: ENROLL FACE BIOMETRICS -->
   <div class="modal-backdrop" id="modal-enroll-face">
     <div class="modal-dialog">
@@ -1389,6 +1492,7 @@
       <div class="modal-body" style="text-align: center;">
         <div class="enroll-video-container" style="position: relative; width: 100%; max-width: 280px; aspect-ratio: 1/1; margin: 0 auto 16px; background: #000; border-radius: 12px; overflow: hidden; border: 2px solid var(--border);">
           <video id="enroll-webcam-video" autoplay playsinline muted style="width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1);"></video>
+          <div id="enroll-live-name" class="enroll-live-name-pill" style="display: none;"></div>
         </div>
 
         <div id="enroll-status-msg" style="font-size: 13.5px; color: var(--text-muted); margin-bottom: 16px;">

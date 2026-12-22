@@ -315,8 +315,15 @@ const Employees = {
   async openFaceModal(empId, encodedName) {
     this.currentEnrollEmployeeId = empId;
     const name = decodeURIComponent(encodedName);
+    this.currentEnrollEmployeeName = name;
     const titleEl = document.getElementById("enroll-modal-title");
     if (titleEl) titleEl.textContent = `Enroll Biometrics for ${name}`;
+
+    const liveName = document.getElementById("enroll-live-name");
+    if (liveName) {
+      liveName.textContent = `Capturing Face: ${name}`;
+      liveName.style.display = "block";
+    }
 
     const modal = document.getElementById("modal-enroll-face");
     if (modal) modal.classList.add("active");
@@ -412,8 +419,9 @@ const Employees = {
       });
 
       if (res.success) {
-        API.showToast("Facial biometrics enrolled successfully!", "success");
-        if (statusEl) statusEl.textContent = "Biometrics successfully enrolled!";
+        const who = this.currentEnrollEmployeeName ? ` for ${this.currentEnrollEmployeeName}` : "";
+        API.showToast(`Facial biometrics enrolled${who}!`, "success");
+        if (statusEl) statusEl.textContent = `Biometrics successfully enrolled${who}!`;
         setTimeout(() => {
           this.closeFaceModal();
           this.loadEmployees();

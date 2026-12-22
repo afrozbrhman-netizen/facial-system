@@ -46,7 +46,7 @@ const Scanner = {
           API.showToast("Start the camera first or upload a group photo.", "warning");
           return;
         }
-        this.performGroupScan(frame);
+        this.performGroupScan(frame, true);
       });
     }
 
@@ -56,7 +56,7 @@ const Scanner = {
         const file = e.target.files?.[0];
         if (!file) return;
         const reader = new FileReader();
-        reader.onload = () => this.performGroupScan(reader.result);
+        reader.onload = () => this.performGroupScan(reader.result, false);
         reader.readAsDataURL(file);
         e.target.value = "";
       });
@@ -129,7 +129,7 @@ const Scanner = {
     } catch {}
   },
 
-  async performGroupScan(imageB64) {
+  async performGroupScan(imageB64, fromCamera = true) {
     const mode = document.getElementById("scanner-mode")?.value || "check_in";
     const subject = document.getElementById("scanner-subject")?.value || "Auto";
     const category = document.getElementById("scanner-category")?.value || "Classroom Lecture";
@@ -159,7 +159,12 @@ const Scanner = {
           `).join("") : `<div style="color:var(--text-dim);font-size:13px;">${Features.escapeHtml(res.message || "No faces detected.")}</div>`}
         `;
       }
-      this.drawBoundingBoxes(res.faces || [], res.image_size);
+      const mirrorCoords = Boolean(fromCamera) && this.currentFacingMode !== "environment";
+      const matchedNames = (res.faces || []).filter((f) => f.matched && f.name).map((f) => f.name);
+      this.drawBoundingBoxes(res.faces || [], res.image_size, mirrorCoords);
+      if (matchedNames.length) {
+        this.showLiveNameBanner(matchedNames.join(", "), `${matchedNames.length} face(s) recognized`, "success");
+      }
       if (res.success) {
         API.showToast(res.message, "success");
         this.speak(`Group scan complete. ${res.summary?.marked || 0} marked present.`);
@@ -173,27 +178,59 @@ const Scanner = {
     }
   },
 
-  drawBoundingBoxes(faces, imageSize) {
+  showLiveNameBanner(nameText, subText = "", variant = "success") {
+    const banner = document.getElementById("scanner-live-name");
+    if (!banner) return;
+    clearTimeout(this._nameBannerTimer);
+    const esc = (v) => (typeof Features !== "undefined" ? Features.escapeHtml(v) : String(v ?? ""));
+    banner.className = `scanner-live-name-banner banner-${variant}`;
+    banner.innerHTML = `
+      <span class="live-name-main">${esc(nameText)}</span>
+      ${subText ? `<span class="live-name-sub">${esc(subText)}</span>` : ""}
+    `;
+    banner.style.display = "flex";
+    this._nameBannerTimer = setTimeout(() => {
+      banner.style.display = "none";
+    }, 4500);
+  },
+
+  drawBoundingBoxes(faces, imageSize, mirrorX = (this.currentFacingMode !== "environment")) {
     const canvas = document.getElementById("scanner-canvas");
     if (!canvas || !imageSize || !imageSize.width) return;
+    clearTimeout(this._boxTimer);
     canvas.width = imageSize.width;
     canvas.height = imageSize.height;
     const ctx = canvas.getContext("2d");
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.font = "bold 15px Inter, sans-serif";
     faces.forEach((f) => {
       if (!f.box) return;
       const [top, right, bottom, left] = f.box;
-      ctx.strokeStyle = f.matched ? "#10b981" : "#ef4444";
+      const drawLeft = mirrorX ? (imageSize.width - right) : left;
+      const boxW = right - left;
+      const boxH = bottom - top;
+      const color = !f.matched
+        ? "#ef4444"
+        : (f.status === "already_marked" || f.status === "completed_today")
+          ? "#f59e0b"
+          : "#10b981";
+      ctx.strokeStyle = color;
       ctx.lineWidth = 3;
-      ctx.strokeRect(left, top, right - left, bottom - top);
-      ctx.fillStyle = f.matched ? "rgba(16,185,129,0.85)" : "rgba(239,68,68,0.85)";
-      const label = f.matched ? f.name : "Unknown";
-      ctx.fillRect(left, Math.max(0, top - 22), Math.max(90, label.length * 8 + 12), 22);
-      ctx.fillStyle = "#fff";
-      ctx.font = "bold 12px Inter, sans-serif";
-      ctx.fillText(label, left + 6, Math.max(15, top - 7));
+      ctx.strokeRect(drawLeft, top, boxW, boxH);
+
+      const label = f.matched ? (f.name || "Matched User") : "Unknown Person";
+      const textW = ctx.measureText(label).width;
+      const pillW = Math.max(boxW, textW + 18);
+      const pillH = 26;
+      const pillX = Math.max(4, Math.min(drawLeft, imageSize.width - pillW - 4));
+      const pillY = top >= pillH + 6 ? top - pillH - 2 : bottom + 2;
+
+      ctx.fillStyle = color;
+      ctx.fillRect(pillX, pillY, pillW, pillH);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(label, pillX + 9, pillY + 18);
     });
-    setTimeout(() => ctx.clearRect(0, 0, canvas.width, canvas.height), 4500);
+    this._boxTimer = setTimeout(() => ctx.clearRect(0, 0, canvas.width, canvas.height), 4500);
   },
 
   async flipCamera() {
@@ -339,6 +376,8 @@ const Scanner = {
       }
 
       if (res.status === "spoof_warning") {
+        if (statusText) statusText.textContent = "Liveness Check Failed — Hold Steady";
+        this.showLiveNameBanner("Liveness Check Failed", res.message, "danger");
         feedbackBox.classList.add("state-danger");
         feedbackBox.innerHTML = `
           <div class="feedback-icon" style="background: var(--danger-light); color: var(--danger);">
@@ -353,6 +392,11 @@ const Scanner = {
       }
 
       if (res.status === "unknown_person") {
+        if (statusText) statusText.textContent = "Unknown Face — Not Enrolled";
+        if (res.bounding_box && res.image_size) {
+          this.drawBoundingBoxes([{ box: res.bounding_box, matched: false, name: "Unknown" }], res.image_size);
+        }
+        this.showLiveNameBanner("Unknown Person", "Face not registered in directory", "danger");
         feedbackBox.classList.add("state-danger");
         feedbackBox.innerHTML = `
           <div class="feedback-icon" style="background: var(--danger-light); color: var(--danger);">
@@ -371,7 +415,16 @@ const Scanner = {
     const emp = res.employee || {};
     const photoUrl = emp.profile_photo_path ? `/${emp.profile_photo_path}` : 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="%236366f1"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 00-16 0"/></svg>';
 
+    if (emp.full_name && res.bounding_box && res.image_size) {
+      const boxLabel = res.status === "already_marked" || res.status === "completed_today"
+        ? `${emp.full_name} • Recorded`
+        : `${emp.full_name}${res.shift_status ? ` • ${res.shift_status}` : ""}`;
+      this.drawBoundingBoxes([{ box: res.bounding_box, matched: true, name: boxLabel, status: res.status }], res.image_size);
+    }
+
     if (res.status === "check_in_success") {
+      if (statusText) statusText.textContent = `Recognized: ${emp.full_name} (${res.shift_status})`;
+      this.showLiveNameBanner(emp.full_name, `${emp.employee_code || ""} • ${res.shift_status} Check-In (${res.check_in_time})`, "success");
       feedbackBox.classList.add("state-success");
       const isLate = res.shift_status === "Late";
       feedbackBox.innerHTML = `
@@ -397,6 +450,8 @@ const Scanner = {
       this.cooldown(4500);
 
     } else if (res.status === "check_out_success") {
+      if (statusText) statusText.textContent = `Recognized: ${emp.full_name} (Checked Out)`;
+      this.showLiveNameBanner(emp.full_name, `${emp.employee_code || ""} • Out ${res.check_out_time}`, "success");
       feedbackBox.classList.add("state-success");
       feedbackBox.innerHTML = `
         <div class="feedback-icon" style="background: var(--accent-light); color: var(--accent);">
@@ -421,6 +476,8 @@ const Scanner = {
       this.cooldown(4500);
 
     } else if (res.status === "already_marked" || res.status === "completed_today") {
+      if (statusText) statusText.textContent = `Recognized: ${emp.full_name} (Already Recorded)`;
+      this.showLiveNameBanner(emp.full_name, `${emp.employee_code || ""} • Already Marked Today`, "warning");
       feedbackBox.classList.add("state-warning");
       feedbackBox.innerHTML = `
         <div class="feedback-icon" style="background: var(--warning-light); color: var(--warning);">

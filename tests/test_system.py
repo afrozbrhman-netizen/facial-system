@@ -890,5 +890,84 @@ class TestAttendanceSystem(unittest.TestCase):
                 cur.execute("DELETE FROM users WHERE id = ?", (uid,))
                 conn.commit()
 
+    def test_17_teacher_hr_specific_roles_and_scan_image_size(self):
+        """Verify Admin can assign custom Teacher/HR roles and face scan responses return image dimensions."""
+        import base64
+        import numpy as np
+        import cv2
+        from unittest.mock import patch
+        from backend.models.database import db
+        from backend.services.attendance_service import attendance_service
+
+        adm_res = self.client.post("/api/auth/login", json={
+            "username": "admin", "password": "Admin@123"
+        }).get_json()
+        self.assertTrue(adm_res["success"])
+        adm_h = {"Authorization": f"Bearer {adm_res['token']}"}
+        uname = "test_hr_role_77"
+        uid = None
+        try:
+            # 1. Admin creates a Teacher/HR user with a specific title ("HR Manager")
+            res = self.client.post("/api/auth/users", headers=adm_h, json={
+                "full_name": "Priya Nair",
+                "username": uname,
+                "email": "priya.hr@test.local",
+                "phone": "+919876543211",
+                "password": "HrPass@123",
+                "role": "teacher_hr",
+                "staff_role": "HR Manager",
+            })
+            self.assertEqual(res.status_code, 201)
+            data = res.get_json()
+            self.assertTrue(data["success"])
+            self.assertEqual(data["staff_role"], "HR Manager")
+            uid = data["user_id"]
+
+            # 2. Directory lists custom staff_role & full_name
+            lst = self.client.get("/api/auth/users", headers=adm_h).get_json()
+            match = next(u for u in lst["users"] if u["id"] == uid)
+            self.assertEqual(match["staff_role"], "HR Manager")
+            self.assertEqual(match["full_name"], "Priya Nair")
+
+            # 3. Logging in returns staff_role & full_name
+            st_tok = self.client.post("/api/auth/login", json={
+                "username": uname, "password": "HrPass@123"
+            }).get_json()
+            self.assertEqual(st_tok["user"]["staff_role"], "HR Manager")
+            self.assertEqual(st_tok["user"]["full_name"], "Priya Nair")
+
+            # 4. Admin updates specific title -> "Head of Department (HOD)"
+            upd = self.client.put(f"/api/auth/users/{uid}/role", headers=adm_h, json={
+                "role": "teacher_hr",
+                "staff_role": "Head of Department (HOD)",
+                "full_name": "Dr. Priya Nair",
+                "status": "active",
+            })
+            self.assertEqual(upd.status_code, 200)
+            self.assertEqual(upd.get_json()["staff_role"], "Head of Department (HOD)")
+
+            # 5. RBAC: teacher_hr cannot assign roles
+            tr_h = {"Authorization": f"Bearer {st_tok['token']}"}
+            self.assertEqual(self.client.put(f"/api/auth/users/{uid}/role", headers=tr_h, json={"role": "admin"}).status_code, 403)
+
+            # 6. Face scan unknown_person includes image_size and bounding_box for live name overlay
+            blank = np.zeros((120, 160, 3), dtype=np.uint8)
+            _, buf = cv2.imencode(".jpg", blank)
+            img_b64 = "data:image/jpeg;base64," + base64.b64encode(buf).decode("ascii")
+            with patch("backend.services.attendance_service.biometric_service.evaluate_liveness", return_value={"face_detected": True, "is_sharp": True, "blur_score": 120.0}), \
+                 patch("backend.services.attendance_service.biometric_service.extract_face_embedding", return_value=(np.zeros(128), (10, 90, 80, 20))), \
+                 patch("backend.services.attendance_service.biometric_service.match_face", return_value=(None, 0.0, 0.9)):
+                scan_res = attendance_service.process_biometric_scan(img_b64)
+                self.assertEqual(scan_res["status"], "unknown_person")
+                self.assertEqual(scan_res["image_size"], {"width": 160, "height": 120})
+                self.assertEqual(scan_res["bounding_box"], (10, 90, 80, 20))
+        finally:
+            if uid:
+                with db.get_connection() as conn:
+                    cur = conn.cursor()
+                    cur.execute("DELETE FROM audit_logs WHERE user_id = ? OR entity_id = ?", (uid, str(uid)))
+                    cur.execute("DELETE FROM users WHERE id = ?", (uid,))
+                    conn.commit()
+
 if __name__ == "__main__":
     unittest.main()

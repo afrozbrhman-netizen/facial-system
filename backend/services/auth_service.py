@@ -24,8 +24,9 @@ class AuthService:
             # 1. Exact case-insensitive match on username, email, or employee_code
             cur.execute("""
                 SELECT u.id, u.username, u.email, COALESCE(u.phone, e.phone) as phone,
-                       u.password_hash, u.role, u.employee_id, u.status,
-                       e.full_name, e.employee_code, e.designation_class, e.profile_photo_path
+                       u.password_hash, u.role, u.staff_role, u.employee_id, u.status,
+                       COALESCE(e.full_name, u.full_name, u.username) as full_name,
+                       e.employee_code, e.designation_class, e.profile_photo_path
                 FROM users u
                 LEFT JOIN employees e ON u.employee_id = e.id
                 WHERE (LOWER(u.username) = LOWER(?) OR LOWER(u.email) = LOWER(?) OR LOWER(e.employee_code) = LOWER(?))
@@ -38,8 +39,9 @@ class AuthService:
             if is_valid_phone(val) and "@" not in val:
                 cur.execute("""
                     SELECT u.id, u.username, u.email, COALESCE(u.phone, e.phone) as phone,
-                           u.password_hash, u.role, u.employee_id, u.status,
-                           e.full_name, e.employee_code, e.designation_class, e.profile_photo_path
+                           u.password_hash, u.role, u.staff_role, u.employee_id, u.status,
+                           COALESCE(e.full_name, u.full_name, u.username) as full_name,
+                           e.employee_code, e.designation_class, e.profile_photo_path
                     FROM users u
                     LEFT JOIN employees e ON u.employee_id = e.id
                     WHERE u.phone IS NOT NULL OR e.phone IS NOT NULL
@@ -113,6 +115,7 @@ class AuthService:
                 "email": user["email"],
                 "phone": user.get("phone"),
                 "role": user["role"],
+                "staff_role": user.get("staff_role") or get_role_label(user["role"]),
                 "employee_id": user["employee_id"],
                 "employee_code": user["employee_code"],
                 "full_name": user["full_name"] or user["username"],
@@ -335,8 +338,9 @@ class AuthService:
             cur = conn.cursor()
             cur.execute("""
                 SELECT u.id, u.username, u.email, COALESCE(u.phone, e.phone) as phone,
-                       u.role, u.employee_id, u.status, u.created_at, u.last_login,
-                       e.full_name, e.employee_code, e.designation_class, e.joining_date,
+                       u.role, u.staff_role, u.employee_id, u.status, u.created_at, u.last_login,
+                       COALESCE(e.full_name, u.full_name, u.username) as full_name,
+                       e.employee_code, e.designation_class, e.joining_date,
                        e.profile_photo_path, d.name as department_name
                 FROM users u
                 LEFT JOIN employees e ON u.employee_id = e.id
@@ -477,13 +481,14 @@ class AuthService:
 
     @staticmethod
     def list_users(limit: int = 100, offset: int = 0) -> list:
-        """Lists users with their roles, email, phone, and status."""
+        """Lists users with their system role, specific staff_role title, email, phone, and status."""
         with db.get_connection() as conn:
             cur = conn.cursor()
             cur.execute("""
                 SELECT u.id, u.username, u.email, COALESCE(u.phone, e.phone) as phone,
-                       u.role, u.employee_id, u.status, u.created_at, u.last_login,
-                       e.full_name, e.employee_code
+                       u.role, u.staff_role, u.employee_id, u.status, u.created_at, u.last_login,
+                       COALESCE(e.full_name, u.full_name, u.username) as full_name,
+                       e.employee_code
                 FROM users u
                 LEFT JOIN employees e ON u.employee_id = e.id
                 ORDER BY u.id ASC LIMIT ? OFFSET ?
@@ -491,8 +496,9 @@ class AuthService:
             return [dict(row) for row in cur.fetchall()]
 
     @staticmethod
-    def create_user(username: str, email: str, password: str, role: str, employee_id: int = None, actor_username: str = None, phone: str = None) -> dict:
-        """Creates a new administrative, teacher, or student user with optional email & phone."""
+    def create_user(username: str, email: str, password: str, role: str, employee_id: int = None,
+                    actor_username: str = None, phone: str = None, staff_role: str = None, full_name: str = None) -> dict:
+        """Creates a new administrative, teacher/HR, or student user with an optional specific staff role title."""
         if role not in ('admin', 'teacher_hr', 'student_employee'):
             return {"success": False, "message": "Invalid role specified."}
         if not username or not password:
@@ -500,6 +506,9 @@ class AuthService:
 
         clean_email = email.strip() if email and email.strip() else None
         clean_phone = normalize_phone(phone) if phone and str(phone).strip() else None
+        clean_name = full_name.strip() if full_name and str(full_name).strip() else None
+        clean_staff_role = staff_role.strip()[:60] if staff_role and str(staff_role).strip() else get_role_label(role)
+
         if clean_email and "@" not in clean_email:
             return {"success": False, "message": "Invalid email address format."}
         if clean_phone and not is_valid_phone(clean_phone):
@@ -512,15 +521,75 @@ class AuthService:
             with db.get_connection() as conn:
                 cur = conn.cursor()
                 cur.execute("""
-                    INSERT INTO users (username, email, phone, password_hash, role, employee_id, status, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, 'active', ?)
-                """, (username.strip(), clean_email, clean_phone, pwd_hash, role, employee_id, now_str))
+                    INSERT INTO users (username, email, phone, password_hash, role, staff_role, full_name, employee_id, status, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+                """, (username.strip(), clean_email, clean_phone, pwd_hash, role, clean_staff_role, clean_name, employee_id, now_str))
                 new_id = cur.lastrowid
                 conn.commit()
 
-            audit_service.log_action("USER_CREATED", username=actor_username, entity_type="user", entity_id=str(new_id), details=f"Created user {username} with role {role}")
-            return {"success": True, "message": f"User {username} created successfully.", "user_id": new_id}
+            audit_service.log_action(
+                "USER_CREATED",
+                username=actor_username,
+                entity_type="user",
+                entity_id=str(new_id),
+                details=f"Created user {username} ({role} / {clean_staff_role})"
+            )
+            return {
+                "success": True,
+                "message": f"User {username} created as {clean_staff_role}.",
+                "user_id": new_id,
+                "staff_role": clean_staff_role
+            }
         except Exception as e:
             return {"success": False, "message": f"Could not create user: {str(e)}"}
+
+    @staticmethod
+    def update_user_role(user_id: int, role: str = None, staff_role: str = None,
+                         full_name: str = None, status: str = None, actor_username: str = None) -> dict:
+        """Allows Admin to assign or update a user's system role, specific Teacher/HR title, or active status."""
+        if role is not None and role not in ('admin', 'teacher_hr', 'student_employee'):
+            return {"success": False, "message": "Invalid role specified."}
+        if status is not None and status not in ('active', 'disabled'):
+            return {"success": False, "message": "Invalid status specified."}
+
+        with db.get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT id, username, role, staff_role, full_name, status FROM users WHERE id = ?", (user_id,))
+            existing = cur.fetchone()
+            if not existing:
+                return {"success": False, "message": "User account not found."}
+
+            new_role = role if role is not None else existing["role"]
+            new_staff_role = staff_role.strip()[:60] if staff_role is not None and str(staff_role).strip() else (existing["staff_role"] or get_role_label(new_role))
+            new_name = full_name.strip() if full_name is not None and str(full_name).strip() else existing["full_name"]
+            new_status = status if status is not None else existing["status"]
+
+            # Bump token_version if disabled or demoted so stale sessions update promptly
+            bump_tv = (new_status != existing["status"]) or (new_role != existing["role"])
+            cur.execute(
+                """
+                UPDATE users
+                SET role = ?, staff_role = ?, full_name = ?, status = ?,
+                    token_version = COALESCE(token_version, 1) + ?
+                WHERE id = ?
+                """,
+                (new_role, new_staff_role, new_name, new_status, 1 if bump_tv else 0, user_id),
+            )
+            conn.commit()
+
+        audit_service.log_action(
+            "USER_ROLE_UPDATED",
+            username=actor_username,
+            entity_type="user",
+            entity_id=str(user_id),
+            details=f"Updated {existing['username']} -> role={new_role}, title={new_staff_role}, status={new_status}",
+        )
+        return {
+            "success": True,
+            "message": f"Updated {existing['username']} to {new_staff_role} ({new_role}).",
+            "role": new_role,
+            "staff_role": new_staff_role,
+            "status": new_status,
+        }
 
 auth_service = AuthService()

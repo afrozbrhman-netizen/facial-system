@@ -784,7 +784,7 @@ const Features = {
           ${photoHtml}
           <div>
             <div style="font-size:18px;font-weight:700;color:#fff;">${this.escapeHtml(u.full_name || u.username)}</div>
-            <div style="font-size:12.5px;color:var(--accent);">${this.escapeHtml(u.employee_code || u.username)} • ${this.escapeHtml(u.role)}</div>
+            <div style="font-size:12.5px;color:var(--accent);">${this.escapeHtml(u.employee_code || u.username)} • ${this.escapeHtml(u.staff_role || u.role)}</div>
             <div style="font-size:12.5px;color:var(--text-muted);">${this.escapeHtml(u.email || "No email on file")} • ${this.escapeHtml(u.phone || "No phone on file")}</div>
           </div>
         </div>
@@ -898,7 +898,8 @@ const Features = {
         method: "POST",
         body: JSON.stringify({ image, lat: coords.lat, lng: coords.lng, mode: "auto", subject: "Auto" })
       });
-      if (status) status.textContent = res.message || (res.success ? "Checked in!" : "Check-in failed.");
+      const matchedName = res.employee?.full_name ? `${res.employee.full_name}: ` : "";
+      if (status) status.textContent = `${matchedName}${res.message || (res.success ? "Checked in!" : "Check-in failed.")}`;
       API.showToast(res.message || "Done", res.success ? "success" : "error");
       if (res.success) await this.loadProfileCalendar();
     } catch (err) {

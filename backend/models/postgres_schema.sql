@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS users (
     phone TEXT,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK(role IN ('admin', 'teacher_hr', 'student_employee')),
+    staff_role TEXT,
+    full_name TEXT,
     employee_id INTEGER REFERENCES employees(id) ON DELETE SET NULL,
     status TEXT DEFAULT 'active',
     token_version INTEGER DEFAULT 1,

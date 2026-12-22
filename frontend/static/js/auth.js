@@ -722,7 +722,7 @@ const Auth = {
         teacher_hr: "Faculty / HR",
         student_employee: "Student / Employee"
       };
-      roleEl.textContent = roleTitles[normalizedRole] || user.role;
+      roleEl.textContent = user.staff_role || roleTitles[normalizedRole] || user.role;
     }
     if (avatarEl && user.profile_photo_path) {
       avatarEl.innerHTML = `<img src="/${user.profile_photo_path}" alt="${user.full_name}">`;

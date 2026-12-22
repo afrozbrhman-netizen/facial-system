@@ -146,6 +146,8 @@ def create_user():
     phone = data.get("phone")
     password = data.get("password")
     role = data.get("role")
+    staff_role = data.get("staff_role")
+    full_name = data.get("full_name")
     employee_id = data.get("employee_id")
 
     result = auth_service.create_user(
@@ -154,10 +156,27 @@ def create_user():
         phone=phone,
         password=password,
         role=role,
+        staff_role=staff_role,
+        full_name=full_name,
         employee_id=employee_id,
         actor_username=g.current_user.get("username")
     )
     status_code = 201 if result.get("success") else 400
+    return jsonify(result), status_code
+
+@auth_bp.route("/users/<int:user_id>/role", methods=["PUT"])
+@admin_required
+def update_user_role(user_id):
+    data = request.get_json() or {}
+    result = auth_service.update_user_role(
+        user_id=user_id,
+        role=data.get("role"),
+        staff_role=data.get("staff_role"),
+        full_name=data.get("full_name"),
+        status=data.get("status"),
+        actor_username=g.current_user.get("username"),
+    )
+    status_code = 200 if result.get("success") else 400
     return jsonify(result), status_code
 
 @auth_bp.route("/logout", methods=["POST"])
